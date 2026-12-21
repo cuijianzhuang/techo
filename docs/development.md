@@ -27,7 +27,7 @@ public/                 静态文件（部署的就是这个目录）
   404.html              撕下来的一页
   assets/
     boot.js             选用哪种书
-    render.js           两种书共用：拼页面、Markdown、写字动画、时间线、日历、放大看、上锁
+    render.js           两种书共用（生成，源码分片在 src-build/render/）：拼页面、Markdown、写字动画、时间线、日历、放大看、上锁
     book.js             平面翻页的书
     book3d.js           立体的书（生成，源码在 src-build/book3d/）
     timeline.js         /timeline/ 的脚本
@@ -35,7 +35,8 @@ public/                 静态文件（部署的就是这个目录）
     shelf.js / tickets.js / bills.js / year.js / keep.js   书架、票夹、账本、年度回顾、收藏的脚本
     card.js             分享卡片（生成，源码在 src-build/card.js，后台用）
     paper.css           纸色和夜间书页（生成，源码在 src-build/paper.css）
-    admin.js / admin.css 后台
+    admin.js             后台（生成，源码分片在 src-build/admin/）
+    admin.css            后台样式
     techo.css           样式（生成）
   vendor/               StPageFlip
 src/index.ts            Worker 入口：把下面各部分的路由接起来（先是读者能访问的，再是 /api/admin/* 的登录关卡，再是后台的），每晚的定时任务
@@ -69,7 +70,8 @@ src/feed.ts             RSS（/rss.xml）、sitemap（/sitemap.xml）、robots.t
 src-build/              页面源文件和生成脚本
   design/               示例页、封面、扉页、封底的设计稿
   book3d/               立体的书的源码（index.js、raster.js、curl.mjs……）
-  build.py              生成 index.html、admin/index.html、techo.css
+  admin/ render/        admin.js / render.js 的源码分片（01-*.js 起按序拼，见各自的 README）
+  build.py              生成 index.html、admin/index.html、techo.css、admin.js、render.js
 schema.sql              D1 表结构（新建数据库用，可重复执行）
 migrations/             旧数据库升级用的 SQL
 tests/                  测试（`npm test`，24 个文件）：立体的书、Meting、和风天气、天气按小时的写法、账单、文件版本号、Worker 的路由、MCP、后台布局……
@@ -99,6 +101,7 @@ python3 src-build/build.py && npm run build:3d && git diff --exit-code -- public
 
 - 示例页、封面、扉页、封底的内容在 `src-build/design/techo.html` 和 `src-build/index.tpl.html`，样式在 `src-build/design/extra.css` 和 `src-build/book-extra.css`。改完运行 `python3 src-build/build.py`，会重新生成 `public/index.html`、`public/admin/index.html`、`public/assets/techo.css` 和 `public/assets/paper.css`（纸色，书和 `/timeline/` 共用，源文件是 `src-build/paper.css`）。
 - 立体的书的源码在 `src-build/book3d/`，改完运行 `npm run build:3d` 重新打包 `public/assets/book3d.js`。
+- 后台和渲染脚本各是一个 IIFE、状态全文件共享，源码按分节切成编号片段放在 `src-build/admin/` 与 `src-build/render/`（每片几百行），`build.py` 按文件名顺序拼回 `public/assets/admin.js` / `render.js`。改这两处改片段，不要直接改生成文件；片段不是独立模块，彼此自由引用（说明见两个目录的 README）。
 - `public/assets/` 里其余的 js / css 和 `public/timeline/`、`public/404.html` 直接改。
 - **文件版本号**：页面里引用 `/assets/*` 和 `/vendor/*` 的地方都带着 `?v=<十位>`（比如 `/assets/render.js?v=59b61e98ef`），由 `src-build/stamp.py` 按文件内容算出；一个文件引用了别的文件（`boot.js` 加载 `book3d.js`，它又读 `techo.css`），版本里也算进了那个文件的版本，所以改了 CSS，用到它的脚本和页面的地址也跟着变。`public/_headers` 让这两个目录缓存一年（`immutable`），回访的读者不再为每个文件问一遍服务器；新部署地址就变了，读到的一定是新的。页面本身（HTML）仍是每次向服务器确认。
   - **改了 `public/` 里的 js / css / html 之后运行 `python3 src-build/build.py`**（它最后会跑 `stamp.py`；`npm run build:3d` 也会）。忘了的话 `npm test` 和 CI 会报「版本不是现在算出来的」，不会带着旧版本上线。`npm run dev` 启动前会自动跑一遍，但开着 dev 时再改文件要手动跑，浏览器也要强制刷新（Ctrl/⌘+Shift+R），不然会拿到缓存里的旧文件。
