@@ -57,6 +57,16 @@ adm=open(os.path.join(root,'src-build/admin.tpl.html'),encoding='utf-8').read().
 os.makedirs(os.path.join(root,'public/admin'),exist_ok=True)
 open(os.path.join(root,'public/admin/index.html'),'w',encoding='utf-8').write(adm)
 print('ok',len(out),len(css))
+# ---- admin.js / render.js: one IIFE each, kept as numbered parts in src-build/admin/ and
+# src-build/render/ (shared scope, so the parts are not modules: they only make sense joined, in
+# filename order). Edit the parts, never public/assets/admin.js or render.js themselves.
+import glob
+for name in ('admin','render'):
+    parts=sorted(glob.glob(os.path.join(root,'src-build',name,'*.js')))
+    assert parts, 'no parts in src-build/'+name
+    with open(os.path.join(root,'public','assets',name+'.js'),'w',encoding='utf-8',newline='') as f:
+        for p in parts:
+            f.write(open(p,encoding='utf-8',newline='').read())
 # every reference to a script or stylesheet gets its version (see stamp.py)
 import subprocess
 subprocess.check_call([sys.executable,os.path.join(root,'src-build','stamp.py')])
