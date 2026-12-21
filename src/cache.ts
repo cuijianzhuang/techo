@@ -1,13 +1,15 @@
 import { isLocal } from "./auth";
-import type { C, Env } from "./env";
+import { type C, type Env, localDay } from "./env";
 import { etagOf, hasCopy } from "./etag";
 
 /* The edge cache: what a reader who holds no keys is sent (the book's page, /api/entries), kept in the Workers
    Cache API so that a request the cache can answer asks the database for one row (the data version) instead of
    the whole table.
 
-   The key is the deploy (a new deploy is new code and new file versions), the data version and the request:
-   https://cache.internal/<name>/<deploy>/<version>?<view, limit, before>
+   The key is the deploy (a new deploy is new code and new file versions), the data version, the journal's
+   today and the request: https://cache.internal/<name>/<deploy>/<version>/<today>?<view, limit, before>
+   Today is in it so a scheduled page (published, dated tomorrow) appears by itself when its day comes,
+   with no write to bump the version; yesterday's copies are simply never asked for again.
    The version is a row of `settings` (key '_v': loadSettings only reads the keys it knows, so nobody sees it),
    made new by bumpVersion after every write that a reader can see (pages, locks, settings). A copy is kept for
    an hour at most, whatever happens to the version, for what changes the database behind the Worker's back.
@@ -58,7 +60,8 @@ export async function cached(c: C, name: string, params: string, build: () => Pr
     if (made instanceof Response) return made;
     return answer(req, made.body, made.headers, await etagOf(made.body), "BYPASS");
   }
-  const key = new Request(`https://cache.internal/${name}/${c.env.CF_VERSION_METADATA?.id || "dev"}/${await dataVersion(c.env)}?${params}`);
+  const today = localDay(c.env.TIMEZONE || "Asia/Shanghai").date;
+  const key = new Request(`https://cache.internal/${name}/${c.env.CF_VERSION_METADATA?.id || "dev"}/${await dataVersion(c.env)}/${today}?${params}`);
   const hit = await store.match(key);
   if (hit) {
     const headers = new Headers(JSON.parse(decodeURIComponent(hit.headers.get("x-client-headers") || "[]")) as [string, string][]);

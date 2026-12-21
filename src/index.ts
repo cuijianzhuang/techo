@@ -17,6 +17,7 @@ import { admin as lookupAdmin } from "./lookup";
 import { admin as weatherAdmin } from "./weather";
 import { pub as mcpPub, admin as mcpAdmin } from "./mcp";
 import { admin as dataAdmin } from "./data";
+import { pub as feedPub } from "./feed";
 
 /* The Worker: each part of the site is a module with its routes in a sub-app (`pub` for what a reader can reach,
    `admin` for what needs the login), mounted here. The order is the order the routes were once written in. */
@@ -31,6 +32,7 @@ app.route("/", fontsPub);      // /font/ (the fonts one uploaded)
 app.route("/", authPub);       // GitHub login
 app.route("/", musicPub);      // /api/meting
 app.route("/", mcpPub);        // /api/mcp (its own Bearer token, not the admin login)
+app.route("/", feedPub);       // /rss.xml, /sitemap.xml, /robots.txt
 
 // the admin: everything under /api/admin/ needs the login
 app.use("/api/admin/*", requireLogin);

@@ -1,5 +1,5 @@
 import { Hono } from "hono";
-import { CARD_KEY, ENTRY_ID, IMAGE_TYPES, MAX_PHOTO, type EntryInput, HttpError, cleanEntry, photoCols, photoDay, photoKeyFor, photoKeys, rowToEntry, writeEntry } from "./entries";
+import { CARD_KEY, ENTRY_ID, IMAGE_TYPES, MAX_PHOTO, type EntryInput, HttpError, cleanEntry, isScheduled, journalToday, photoCols, photoDay, photoKeyFor, photoKeys, rowToEntry, writeEntry } from "./entries";
 import { bumpVersion } from "./cache";
 import { softDeleteEntry } from "./data";
 import { type Env, type HonoEnv, bad } from "./env";
@@ -8,8 +8,8 @@ import { dayScope, loadLocks, lockOf } from "./locks";
 export const admin = new Hono<HonoEnv>();
 
 /* which pages already have a share card in R2: one list of the cards/ prefix, not a head per page.
-   A card only counts for a page that may share one (published, not locked — share.ts's rule), so a
-   locked or draft page says hasCard: false whatever file is sitting there. */
+   A card only counts for a page that may share one (published, its day come, not locked — share.ts's
+   rule), so a locked, draft or scheduled page says hasCard: false whatever file is sitting there. */
 async function cardKeys(env: Env): Promise<Set<string>> {
   const keys = new Set<string>();
   if (!env.PHOTOS) return keys;
@@ -34,7 +34,7 @@ admin.get("/api/admin/entries", async (c) => {
       const e = rowToEntry(r);
       return {
         ...e, locked: locks.has(e.id), dayLocked: locks.has(dayScope(e.date)),
-        hasCard: e.status === "published" && !lockOf(locks, e) && cards.has(CARD_KEY(e.id)),
+        hasCard: e.status === "published" && !isScheduled(e, journalToday(c.env)) && !lockOf(locks, e) && cards.has(CARD_KEY(e.id)),
       };
     }),
     bookLocked: locks.has("book"),

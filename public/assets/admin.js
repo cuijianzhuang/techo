@@ -81,6 +81,9 @@
   const RECENT=6;
   const plain=en=>[en.title,en.latin,en.aside,en.body,en.note,en.place,en.weather,en.quote,en.date,en.date.replace(/-0?/g,'/')].join('\n').toLowerCase();
   const lockNote=en=>en.locked?'🔒 单独上锁':dayLocks.has(en.date)?'🔒 这一天上锁':'';
+  /* a scheduled page: published, but dated after today — the reader sees it when its day comes */
+  const isScheduled=en=>en.status==='published'&&en.date>T.todayStr();
+  const schedTag=en=>'定时 · '+en.date.slice(5).replace('-','-')+' 发布';
   function drawList(){
     list.textContent='';
     const nd=entries.filter(e=>e.status==='draft').length;
@@ -93,6 +96,7 @@
       it.setAttribute('aria-current',sel===en.id?'true':'false');
       const t=el('b',null,en.title||'（无题）');
       if(en.status==='draft')t.appendChild(el('em','tag','草稿'));
+      else if(isScheduled(en))t.appendChild(el('em','tag sched',schedTag(en)));
       it.append(t,el('span',null,[d?d.mo+'/'+d.d:en.date,lockNote(en)].filter(Boolean).join(' · ')));
       (en.stickers||[]).slice(0,2).forEach(k=>{const g=T.stickerSvg(k,18);if(g){g.classList.add('lstk');it.appendChild(g);}});
       it.onclick=()=>select(en.id);
@@ -166,7 +170,16 @@
     if(opts.hint)l.appendChild(el('span','hintx',opts.hint));
     return l;
   }
+  function paintSched(){
+    const h=document.getElementById('schedHint');if(!h||!draft)return;
+    const future=draft.date&&draft.date>T.todayStr();
+    h.hidden=!future;
+    if(future)h.textContent=draft.status==='draft'
+      ?'日期在未来：存为草稿的话，到了那天也要手动发布；点「发布这一页」就是定时发布，到那天读者才看得到。'
+      :'日期在未来：保存后是定时发布，'+draft.date.replace(/-/g,'.')+' 之前读者看不到（主页、分享链接、RSS 都没有），到了那天自己出现。';
+  }
   function changed(){
+    paintSched();
     // laying a long page out over several takes a moment: not on every keystroke
     clearTimeout(pvT);pvT=setTimeout(drawPreview,150);
     const d=dirty();
@@ -267,7 +280,7 @@
         map:()=>['地图','Mapbox：足迹地图页（/map/）、日记页上的小地图、编辑页的选点地图和地名查询。',[mapField()]],
         ai:()=>['AI','写草稿和补全用的模型：「随手记」里的「现在就写一页」、每晚的自动草稿、编辑页的「AI 补全」。只给后台看，不会出现在主页上。',[aiField()]],
         mcp:()=>['MCP','让 AI 客户端（Claude Code、Codex 或任何 MCP 客户端）直接写手帐：一句话让它写一页并发布，还能按主题生成插画带图一起发，也可以列出、修改、发布、删除已有的页。凭一个令牌进门，令牌只在这里生成。',[mcpField()]],
-        data:()=>['数据','整本手帐的备份，和删掉的页（回收站）。',[dataField()]],
+        data:()=>['数据','整本手帐的备份、删掉的页（回收站），和图库里没人用的照片。',[dataField()]],
         contact:()=>['联系方式','显示在「写信给我」那一页。',[
           field('邮箱','email','email',{ph:'you@example.com',max:120}),
           field('GitHub 地址','github','url',{ph:'https://github.com/你的用户名',hint:'要以 https:// 开头',max:200}),
@@ -285,7 +298,8 @@
       f.append(actBar([s]));main.appendChild(f);return;
     }
     const isDraft=draft.status==='draft';
-    f.appendChild(head(sel==='new'?'新的一页':isDraft?'草稿':'编辑这一页',isDraft?el('span','tagd','草稿 · 主页上看不到'):null));
+    f.appendChild(head(sel==='new'?'新的一页':isDraft?'草稿':'编辑这一页',
+      isDraft?el('span','tagd','草稿 · 主页上看不到'):isScheduled(draft)?el('span','tagd sched',schedTag(draft)+' · 还看不到'):null));
     const r1=el('div','row');r1.append(dateField(),field('页眉小字','aside','text',{ph:'比如：下了一整天雨',max:30}));
     const r2=el('div','row');r2.append(field('标题（手写大字）','title','text',{ph:'今天的标题',max:30,hint:'8 个字以内最好看'}),field('英文小注','latin','text',{ph:'a small note in English',max:60}));
     const r3=el('div','row');r3.append(field('印章（一个字）','stamp','text',{ph:'记',max:2}),
@@ -305,8 +319,9 @@
       locks.push(lockField(sel));
     }else{locks.push(newLockField());locked=!!newLock;}
     const pw=[draft.place,draft.weather].filter(Boolean).join(' · ');
+    const schedHint=el('div','hintx');schedHint.id='schedHint';schedHint.hidden=true;
     f.append(
-      card('这一页',[r1,r2,suggestField()]),
+      card('这一页',[r1,schedHint,r2,suggestField()]),
       card('正文',[mdField()]),
       card('照片',[photoField()]),
       card('插画和小物',[stickerField(),r3,fontRow(),field('贴一张便签（可空）','note','text',{ph:'一句话，像纸条一样贴在正文下面',max:60})]),
@@ -328,7 +343,7 @@
       const url=location.origin+'/p/'+saved.id,sh=el('span','sharelink');
       const cpl=el('span',null,'复制分享链接'),cp=el('button','b small');cp.type='button';cp.append(icon('link'),cpl);
       cp.onclick=()=>{navigator.clipboard.writeText(url).then(()=>{cpl.textContent='已复制';setTimeout(()=>{cpl.textContent='复制分享链接';},1500);},()=>status(url));};
-      sh.append(cp,el('span','hintx',saved.locked||dayLocks.has(saved.date)||bookLocked?'上了锁：分享出去只看得到「上了锁的一页」':url));
+      sh.append(cp,el('span','hintx',isScheduled(saved)?'定时页：'+saved.date.replace(/-/g,'.')+' 之前分享链接是 404，到了那天才能打开':saved.locked||dayLocks.has(saved.date)||bookLocked?'上了锁：分享出去只看得到「上了锁的一页」':url));
       danger.appendChild(sh);
     }
     if(sel!=='new'){
@@ -355,7 +370,7 @@
     });
     pvcap=el('div','pvcap');
     pv.append(pvbox,pvcap);
-    main.append(f,pv);drawPreview();fitPreview(pv);
+    main.append(f,pv);paintSched();drawPreview();fitPreview(pv);
     if(sel==='new')setTimeout(()=>{const t=$('f-title');if(t)t.focus();},0);
   }
 
@@ -382,14 +397,14 @@
      or by when last changed), a month at a heading; the first PAGE_STEP, then more on asking. */
   const pv={q:'',st:'all',mo:'',sort:'new',n:0},chosen=new Set();
   const PAGE_STEP=60;
-  const STATES=[['all','全部'],['published','已发布'],['draft','草稿'],['locked','上锁']];
+  const STATES=[['all','全部'],['published','已发布'],['scheduled','定时'],['draft','草稿'],['locked','上锁']];
   const SORTS=[['new','日期：新→旧'],['old','日期：旧→新'],['edited','最近改过']];
   const isLocked=en=>!!(en.locked||dayLocks.has(en.date));
   function drawPages(){
     pv.n=pv.n||PAGE_STEP;
     const f=el('div','form pages');
-    const nd=entries.filter(e=>e.status==='draft').length,nl=entries.filter(isLocked).length;
-    f.append(head('文章管理'),el('div','hintx','共 '+entries.length+' 页 · 已发布 '+(entries.length-nd)+' · 草稿 '+nd+(nl?' · 上锁 '+nl:'')));
+    const nd=entries.filter(e=>e.status==='draft').length,nl=entries.filter(isLocked).length,ns=entries.filter(isScheduled).length;
+    f.append(head('文章管理'),el('div','hintx','共 '+entries.length+' 页 · 已发布 '+(entries.length-nd-ns)+(ns?' · 定时 '+ns:'')+' · 草稿 '+nd+(nl?' · 上锁 '+nl:'')));
     // what to show
     const tools=el('div','ptools');
     const q=el('input');q.type='search';q.placeholder='搜标题、正文、地点、日期';q.value=pv.q;q.setAttribute('aria-label','搜索文章');q.autocomplete='off';
@@ -408,7 +423,7 @@
     main.appendChild(f);
     const shown=()=>{
       const k=pv.q.trim().toLowerCase();
-      const a=entries.filter(en=>(pv.st==='all'||(pv.st==='locked'?isLocked(en):pv.st==='draft'?en.status==='draft':en.status!=='draft'))
+      const a=entries.filter(en=>(pv.st==='all'||(pv.st==='locked'?isLocked(en):pv.st==='draft'?en.status==='draft':pv.st==='scheduled'?isScheduled(en):en.status==='published'&&!isScheduled(en)))
         &&(!pv.mo||en.date.slice(0,7)===pv.mo)&&(!k||plain(en).includes(k)));
       return pv.sort==='edited'?a.sort((x,y)=>(y.updatedAt||0)-(x.updatedAt||0)):pv.sort==='old'?T.sortEntries(a):T.sortEntries(a).reverse();
     };
@@ -417,8 +432,8 @@
       const all=shown(),list=all.slice(0,pv.n);
       sts.textContent='';
       STATES.forEach(([k,label])=>{
-        const n=k==='all'?entries.length:k==='locked'?nl:k==='draft'?nd:entries.length-nd;
-        if(k==='locked'&&!n&&pv.st!=='locked')return;
+        const n=k==='all'?entries.length:k==='locked'?nl:k==='draft'?nd:k==='scheduled'?ns:entries.length-nd-ns;
+        if((k==='locked'||k==='scheduled')&&!n&&pv.st!==k)return;
         const b=el('button',null,label+' '+n);b.type='button';b.setAttribute('aria-pressed',String(pv.st===k));
         b.onclick=()=>{pv.st=k;pv.n=PAGE_STEP;paint();};sts.appendChild(b);
       });
@@ -464,7 +479,7 @@
         open.append(t,el('i','gist',gist.length>60?gist.slice(0,60)+'…':gist||'（还没写正文）'));
         if(meta)open.appendChild(el('span','pmeta',meta));
         open.onclick=()=>select(en.id);
-        const st=el('span','pst '+(en.status==='draft'?'draft':'pub'),en.status==='draft'?'草稿':'已发布');
+        const st=el('span','pst '+(en.status==='draft'?'draft':isScheduled(en)?'sched':'pub'),en.status==='draft'?'草稿':isScheduled(en)?schedTag(en):'已发布');
         r.append(cb,day,open,st);rows.appendChild(r);
       });
       more.textContent='';
@@ -515,15 +530,15 @@
   const WDN='日一二三四五六';
   function drawHome(){
     const f=el('div','form today'),today=T.todayStr(),t=T.parseDate(today);
-    const month=today.slice(0,7),pub=entries.filter(e=>e.status!=='draft');
+    const month=today.slice(0,7),pub=entries.filter(e=>e.status==='published'&&!isScheduled(e)),sched=entries.filter(isScheduled);
     const drafts=T.sortEntries(entries.filter(e=>e.status==='draft')).reverse();
     f.append(el('h2',null,'今天'),
-      el('div','hintx',t.y+' 年 '+t.mo+' 月 '+t.d+' 日 · 周'+WDN[t.wd]+'　·　已发布 '+pub.length+' 页，这个月 '+pub.filter(e=>e.date.slice(0,7)===month).length+' 页'+(drafts.length?'，草稿 '+drafts.length+' 页':'')));
+      el('div','hintx',t.y+' 年 '+t.mo+' 月 '+t.d+' 日 · 周'+WDN[t.wd]+'　·　已发布 '+pub.length+' 页，这个月 '+pub.filter(e=>e.date.slice(0,7)===month).length+' 页'+(sched.length?'，定时 '+sched.length+' 页':'')+(drafts.length?'，草稿 '+drafts.length+' 页':'')));
     // today's page
     const mine=entries.filter(e=>e.date===today);
     const pageNodes=mine.map(en=>{
       const b=el('button','item'+(en.status==='draft'?' draft':''));b.type='button';
-      b.append(el('b',null,en.title||'（无题）'),el('span',null,en.status==='draft'?'草稿，还没发布':'已发布'));
+      b.append(el('b',null,en.title||'（无题）'),el('span',null,en.status==='draft'?'草稿，还没发布':isScheduled(en)?schedTag(en):'已发布'));
       b.onclick=()=>select(en.id);return b;
     });
     const nb=el('button','b '+(mine.length?'':'pri'),mine.length?'再写一页':'新写一页');nb.type='button';nb.onclick=()=>select('new');
@@ -585,7 +600,7 @@
      that's out and not locked (a locked one shares nothing); quietly, as the page is already saved. */
   let cardLib=null;
   async function refreshCard(en){
-    if(!en||en.status!=='published'||en.locked||bookLocked||dayLocks.has(en.date))return false;
+    if(!en||en.status!=='published'||isScheduled(en)||en.locked||bookLocked||dayLocks.has(en.date))return false;
     try{
       if(!cardLib)cardLib=new Promise((res,rej)=>{const s=document.createElement('script');s.src='/assets/card.js?v=865a2d1e3b';s.onload=()=>res(window.TechoCard);s.onerror=()=>{cardLib=null;rej(new Error('card.js'));};document.head.appendChild(s);});
       const lib=await cardLib,page=T.entryPages(en,'r')[0];
@@ -597,7 +612,7 @@
   /* pages published without the admin (MCP) have no share card yet: on opening the admin, draw the missing
      ones quietly in the background, one at a time; a failure is skipped and retried next time */
   async function fillMissingCards(){
-    const missing=entries.filter(en=>en.status==='published'&&!en.hasCard&&!en.locked&&!bookLocked&&!dayLocks.has(en.date));
+    const missing=entries.filter(en=>en.status==='published'&&!isScheduled(en)&&!en.hasCard&&!en.locked&&!bookLocked&&!dayLocks.has(en.date));
     let done=0;
     for(const en of missing)if(await refreshCard(en))done++;
     if(done)status('补齐了 '+done+' 张分享卡。','ok');
@@ -1177,7 +1192,44 @@
         btns.append(back,gone);row.append(name,btns);list.appendChild(row);
       });
     };
-    w.append(acts,th,list);paint();
+    /* orphan photos: in R2, pointed at by nothing — preview first, then delete what was previewed
+       (the server checks again, so one attached since is kept) */
+    const oh=el('div','hintx');oh.textContent='未引用照片：传进图库却没挂上任何一页的图（被页、回收站或封面引用的不会动）。先预览，确认了再删。';
+    const oacts=el('div','photo-actions'),opv=el('button','b small','预览未引用照片'),odel=el('button','b small warn','删除这些照片'),oout=el('span','hintx');
+    opv.type='button';odel.type='button';odel.hidden=true;oacts.append(opv,odel,oout);
+    const olist=el('div');olist.style.cssText='display:grid;gap:4px;font-size:12px;word-break:break-all';
+    let orphanKeys=[];
+    const fmtSize=n=>n>=1048576?(n/1048576).toFixed(1)+' MB':Math.max(1,Math.round(n/1024))+' KB';
+    opv.onclick=async()=>{
+      opv.disabled=true;oout.textContent='正在找……';oout.style.color='';
+      try{
+        const r=await api('/api/admin/photos/orphans');
+        orphanKeys=(r.orphans||[]).map(o=>o.key);
+        olist.textContent='';
+        (r.orphans||[]).slice(0,50).forEach(o=>olist.appendChild(el('div','hintx',o.key+' · '+fmtSize(o.size))));
+        if(r.count>50)olist.appendChild(el('div','hintx','……还有 '+(r.count-50)+' 张'));
+        oout.textContent=r.count?'共 '+r.count+' 张，'+fmtSize(r.totalBytes):'没有未引用的照片，图库很干净。';
+        odel.hidden=!r.count;
+      }catch(e){oout.textContent='✗ '+e.message;oout.style.color='var(--red)';}
+      finally{opv.disabled=false;}
+    };
+    odel.onclick=()=>{
+      const c=el('span','confirm','删掉这 '+orphanKeys.length+' 张？不能恢复。');
+      const yes=el('button','b warn small','删除');yes.type='button';
+      const no=el('button','b small','取消');no.type='button';
+      c.append(yes,no);odel.replaceWith(c);
+      no.onclick=()=>c.replaceWith(odel);
+      yes.onclick=async()=>{
+        yes.disabled=true;
+        try{
+          const r=await sendJson('POST','/api/admin/photos/orphans/delete',{keys:orphanKeys});
+          orphanKeys=[];olist.textContent='';c.replaceWith(odel);odel.hidden=true;
+          oout.textContent='✓ 已删 '+r.deleted+' 张'+(r.kept&&r.kept.length?'，留下 '+r.kept.length+' 张（已经有页面在用）':'');
+          oout.style.color='var(--olive)';
+        }catch(e){yes.disabled=false;oout.textContent='✗ '+e.message;oout.style.color='var(--red)';}
+      };
+    };
+    w.append(acts,th,list,oh,oacts,olist);paint();
     return w;
   }
   /* 手帐设置 → 接入服务 → 网易云音乐: the journal's own Meting API (the public ones have all stopped answering), a token for it if it wants one, and a song to try it on */
@@ -2099,7 +2151,7 @@
         sel=en.id;draft=Object.assign({},en);
         draft.photos=(en.photos||[]).map(p=>Object.assign({},p,urls.has(p.key)?{url:urls.get(p.key)}:{}));
         base=JSON.stringify(stripLocal(draft));
-        drawList();drawForm();status((en.status==='draft'?'已存为草稿，主页上还看不到':'已发布，主页刷新就能看到')+lockNote+'。',lockNote.includes('没成功')?'err':'ok');
+        drawList();drawForm();status((en.status==='draft'?'已存为草稿，主页上还看不到':isScheduled(en)?'已定时，'+en.date.replace(/-/g,'.')+' 读者才能看到':'已发布，主页刷新就能看到')+lockNote+'。',lockNote.includes('没成功')?'err':'ok');
         refreshCard(en);
       }
       return true;

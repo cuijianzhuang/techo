@@ -67,12 +67,13 @@ test('the handshake: initialize, notifications, ping, and what is refused', asyn
   assert.equal(get.status, 405);
 });
 
-test('tools/list: all ten, with schemas an AI can fill in', async () => {
+test('tools/list: all fourteen, with schemas an AI can fill in', async () => {
   const env = await makeEnv();
   const { body } = await rpc(env, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
   const tools = body.result.tools;
   assert.deepEqual(tools.map((t) => t.name),
-    ['list_entries', 'get_entry', 'upload_photo', 'create_entry', 'update_entry', 'publish_entry', 'unpublish_entry', 'delete_entry', 'restore_entry', 'export_entries']);
+    ['list_entries', 'get_entry', 'upload_photo', 'create_entry', 'update_entry', 'publish_entry', 'unpublish_entry', 'delete_entry', 'restore_entry',
+      'add_jot', 'list_jots', 'delete_jot', 'cleanup_orphan_photos', 'export_entries']);
   const create = tools.find((t) => t.name === 'create_entry');
   assert.deepEqual(create.inputSchema.required, ['title']);
   assert.match(create.inputSchema.properties.stickers.description, /laptop（电脑\/写代码）/);
@@ -233,4 +234,71 @@ test('the admin token endpoints: login first, then generate / revoke, and the ol
   const revoked = await (await admin('DELETE')).json();
   assert.deepEqual([revoked.tokenSet, revoked.source], [false, '']);
   assert.equal((await rpc(env, { jsonrpc: '2.0', id: 1, method: 'ping' }, { token: made.token })).status, 401);
+});
+
+test('a future date is a scheduled page: it says so, and list marks it', async () => {
+  const env = await makeEnv();
+  const made = toolJson(await call(env, 'create_entry', { title: '明天的页', body: 'x', date: '2999-01-01' }));
+  assert.equal(made.status, 'published');
+  assert.equal(made.scheduled, true);
+  assert.equal(made.publishDate, '2999-01-01');
+  const list = toolJson(await call(env, 'list_entries', {}));
+  assert.equal(list.find((e) => e.id === made.id).scheduled, true);
+  assert.equal(list.find((e) => e.id === 'old').scheduled, undefined);
+  const draft = toolJson(await call(env, 'create_entry', { title: '未来草稿', body: 'x', date: '2999-01-02', status: 'draft' }));
+  assert.equal(draft.scheduled, undefined);
+});
+
+test('jots: add, list, delete — and the admin rules on length', async () => {
+  const env = await makeEnv();
+  const jot = toolJson(await call(env, 'add_jot', { text: '站会说今天修缓存 #laptop' }));
+  assert.ok(jot.id);
+  assert.equal(jot.text, '站会说今天修缓存 #laptop');
+  assert.equal(jot.usedIn, '');
+  const list = toolJson(await call(env, 'list_jots', {})).jots;
+  assert.deepEqual(list.map((j) => j.id), [jot.id]);
+  assert.equal((await call(env, 'add_jot', { text: '  ' })).isError, true);
+  assert.equal((await call(env, 'add_jot', { text: '句'.repeat(1001) })).isError, true);
+  assert.deepEqual(toolJson(await call(env, 'delete_jot', { id: jot.id })), { ok: true, id: jot.id });
+  assert.deepEqual(toolJson(await call(env, 'list_jots', {})).jots, []);
+  assert.equal((await call(env, 'delete_jot', { id: jot.id })).isError, true);
+});
+
+test('orphan photos: preview, dry run deletes nothing, the real run rechecks', async () => {
+  const ORPHAN = 'p/2026/12/21/11111111-1111-1111-1111-111111111111.webp';
+  const COVER = 'p/2026/12/21/22222222-2222-2222-2222-222222222222.jpg';
+  const TRASHED = 'p/2026/12/21/33333333-3333-3333-3333-333333333333.jpg';
+  const env = await makeEnv({
+    DB: await sqliteD1({ entries: [row({})], settings: { mcpToken: TOKEN, coverPhotos: COVER } }),
+    PHOTOS: fakeR2({
+      [PHOTO]: { bytes: 'used by a page' }, [COVER]: { bytes: 'cover' }, [TRASHED]: { bytes: 'in the trash' },
+      [ORPHAN]: { bytes: 'orphan!' }, 'cards/old.jpg': { bytes: 'card' }, 'fonts/x.woff2': { bytes: 'font' },
+    }),
+  });
+  // a trashed page still points at its photo
+  await env.DB.prepare("CREATE TABLE IF NOT EXISTS trash (id TEXT PRIMARY KEY, entry_id TEXT, title TEXT, date TEXT, payload TEXT, deleted_at INTEGER)").run();
+  await env.DB.prepare("INSERT INTO trash VALUES ('t1','gone','删掉的','2026-12-01',?,1)")
+    .bind(JSON.stringify({ photo_key: TRASHED })).run();
+
+  const preview = toolJson(await call(env, 'cleanup_orphan_photos', {}));
+  assert.equal(preview.dryRun, true);
+  assert.equal(preview.count, 1);
+  assert.deepEqual(preview.orphans.map((o) => o.key), [ORPHAN]);
+  assert.equal(preview.totalBytes, 7);
+  assert.ok(env.PHOTOS.kept.has(ORPHAN));                       // dry run deleted nothing
+
+  // the admin preview agrees, and its delete rechecks: a key attached since is kept
+  const admin = (method, path, body) => app.fetch(new Request('http://localhost:8787' + path,
+    { method, headers: { 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) }),
+    { ...env, DEV_BYPASS_AUTH: '1' });
+  const seen = await (await admin('GET', '/api/admin/photos/orphans')).json();
+  assert.deepEqual(seen.orphans.map((o) => o.key), [ORPHAN]);
+  const refused = await (await admin('POST', '/api/admin/photos/orphans/delete', { keys: [PHOTO, COVER, TRASHED, 'cards/old.jpg'] })).json();
+  assert.equal(refused.deleted, 0);
+  assert.equal(refused.kept.length, 4);
+
+  const done = toolJson(await call(env, 'cleanup_orphan_photos', { dryRun: false }));
+  assert.equal(done.deleted, 1);
+  assert.ok(!env.PHOTOS.kept.has(ORPHAN));
+  for (const k of [PHOTO, COVER, TRASHED, 'cards/old.jpg', 'fonts/x.woff2']) assert.ok(env.PHOTOS.kept.has(k), k);
 });
