@@ -150,6 +150,11 @@ export function cleanEntry(input: unknown): { ok: true; value: EntryInput } | { 
                  as hasCards in text.ts, done here where the words are);
    with `page`, a stretch: `limit` of them newest first, older than the page `before`, read through the date index
    (LIMIT, not the whole table), and what the whole list is (how many, how many days, first, last, more before). */
+/** today where the journal lives: the line a scheduled page waits behind (published, but dated after today,
+    it is the admin's and MCP's alone until its day comes — selectEntries and share.ts both hold it back) */
+export const journalToday = (env: Env) => localDay(env.TIMEZONE || "Asia/Shanghai").date;
+export const isScheduled = (e: { date: string; status: string }, today: string) => e.status === "published" && e.date > today;
+
 export type EntriesView = "full" | "index" | "map" | "cards";
 const COLS: Record<EntriesView, string> = {
   full: "*", index: "*",
@@ -158,25 +163,27 @@ const COLS: Record<EntriesView, string> = {
 };
 export type PageMeta = { total: number; days: number; first: string; last: string; more: boolean };
 export async function selectEntries(env: Env, view: EntriesView, page?: { limit: number; before?: string }): Promise<{ rows: Record<string, unknown>[]; meta?: PageMeta }> {
-  const where = "status='published'" + (view === "map" ? " AND geo != ''" : "");
+  // a scheduled page (published, dated after today) is not a reader's yet, in any view
+  const today = journalToday(env);
+  const where = "status='published' AND date<=?" + (view === "map" ? " AND geo != ''" : "");
   if (!page) {
-    const { results } = await env.DB.prepare(`SELECT ${COLS[view]} FROM entries WHERE ${where} ORDER BY date ASC, created_at ASC, rowid ASC`).all();
+    const { results } = await env.DB.prepare(`SELECT ${COLS[view]} FROM entries WHERE ${where} ORDER BY date ASC, created_at ASC, rowid ASC`).bind(today).all();
     return { rows: results };
   }
   const total = await env.DB.prepare(`SELECT COUNT(*) AS n, COUNT(DISTINCT date) AS d, MIN(date) AS f, MAX(date) AS l FROM entries WHERE ${where}`)
-    .first<{ n: number; d: number; f: string | null; l: string | null }>();
+    .bind(today).first<{ n: number; d: number; f: string | null; l: string | null }>();
   const meta = { total: total?.n ?? 0, days: total?.d ?? 0, first: total?.f || "", last: total?.l || "", more: false };
   let after = "";
   const args: unknown[] = [];
   if (page.before) {
     // (date, created_at, rowid) is the order of the date index: the stretch is read from where the last one was
-    const at = await env.DB.prepare(`SELECT date, created_at, rowid AS rid FROM entries WHERE id = ? AND ${where}`).bind(page.before).first<{ date: string; created_at: number; rid: number }>();
+    const at = await env.DB.prepare(`SELECT date, created_at, rowid AS rid FROM entries WHERE id = ? AND ${where}`).bind(page.before, today).first<{ date: string; created_at: number; rid: number }>();
     if (!at) return { rows: [], meta };            // a page taken down since: nothing before it to show
     after = " AND (date, created_at, rowid) < (?, ?, ?)";
     args.push(at.date, at.created_at, at.rid);
   }
   const { results } = await env.DB.prepare(`SELECT ${COLS[view]} FROM entries WHERE ${where}${after} ORDER BY date DESC, created_at DESC, rowid DESC LIMIT ?`)
-    .bind(...args, page.limit + 1).all();
+    .bind(today, ...args, page.limit + 1).all();
   return { rows: results.slice(0, page.limit), meta: { ...meta, more: results.length > page.limit } };
 }
 

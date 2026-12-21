@@ -3,11 +3,13 @@ import { isLocal } from "./auth";
 import { bumpVersion } from "./cache";
 import { b64url, sameText } from "./crypto";
 import {
-  HttpError, LIMITS, MAX_PHOTO, STICKER_LABELS, cleanEntry, photoCols, photoDay, photoKeyFor,
+  HttpError, LIMITS, MAX_PHOTO, STICKER_LABELS, cleanEntry, isScheduled, journalToday, photoCols, photoDay, photoKeyFor,
   rowToEntry, writeEntry, type Entry, type EntryInput,
 } from "./entries";
 import { type C, type HonoEnv, MCP_TOKEN_ROW, localDay, mcpTokenStatus, currentMcpToken } from "./env";
 import { deleteObjects, exportData, restoreTrash, softDeleteEntry } from "./data";
+import { addJot, deleteJot, listJots } from "./drafts";
+import { deleteOrphanPhotos, orphanPhotos } from "./photos";
 
 /* MCP (Model Context Protocol), so an AI client — Claude Code, Codex, any MCP client — can write the journal
    itself: list the pages, write one and publish it in one call. Streamable HTTP, stateless: one JSON-RPC 2.0
@@ -22,6 +24,9 @@ const INSTRUCTIONS = [
   "写作口吻：第一人称、平实温暖，像自己记给自己看，不写工作汇报、不列清单、不写代码和路径。正文 150–250 字、2–3 段；标题 8 个字以内最好看（最多 30 字）。",
   "字段：title 标题；latin 一句英文小注；aside 页眉小字（如「周一，忙而有序」，15 字以内）；stamp 印章（一个汉字）；note 页边便签（30 字以内）；mood 小咖（mug 醒着 / sleep 睡着 / none 不出场）；stickers 插画 0–2 个；place 地点、weather 天气（不知道就留空，不要编造）；quote 页脚引文、quoteSrc 出处；date 日期 YYYY-MM-DD（不填是今天）。",
   "写之前可以先 list_entries 看看那天是不是已经有一页，避免重复；改一页用 update_entry，只传要改的字段。delete_entry 是把一页移到回收站（照片和锁都留着），删错了用 restore_entry 按原 id 恢复；export_entries 把全部页、随手记和设置导出成一份 JSON 备份（不带任何密钥令牌，照片只给 key 和路径）。",
+  "定时发布：date 写未来的日子、status 用 published，就是定时页——到那天之前读者看不到（主页、分享链接、RSS 都没有），到了那天自己出现，不用再点发布；返回里会带 scheduled 和 publishDate。list_entries 里定时页也带 scheduled: true。",
+  "随手记：白天主人说一句就用 add_jot 记下（一条最多 1000 字，可以带 #laptop 这样的插画标签，晚上写页时会参考），每晚会把当天的随手记写成一页草稿；list_jots 看最近记的，delete_jot 删一条（随手记不进回收站，删了就没了）。",
+  "清理孤儿照片：upload_photo 传了却没挂上页的图会留在图库里。cleanup_orphan_photos 默认 dryRun 只报数量、大小和 key 列表，主人确认后再 dryRun: false 真删；被页、回收站或封面引用的图不会被删。",
   "",
   "配插画（主人让你配图、或这一页值得配图时）：先按下面的风格生成一张贴合文章主题的插画，再 upload_photo 上传（data 是图片的 base64），拿到 key 后在 create_entry 的 photos: [{key, cap}] 里带上图注（30 字以内）一键发布；给已有页补图就 update_entry 传 photos（整表替换，传空数组是去掉全部照片，不传则保留）。一页最多 3 张，通常一张就够。",
   "本站风格 DNA（每套都带，不可改）：墨色手绘线条（#2a2724，圆头、略带手抖感）+ 平涂色块；固定色板——印章红 #d9573b、青灰 #6a98a3 / 深青 #3f6f7c、奶油黄 #f2e3b0、牛皮纸 #e4d2a3、橄榄绿 #8a9a2b、粉 #f3a08a、灰 #9aa7aa；奶油纸面（#fffdf6 一带）、大面积留白、横版、无文字。这正是站内插画贴纸和红印章的画法，生成图贴进页面才不跳戏。把模板里的 {主题} 换成这一页的一句话场景（具体物件 + 动作 + 时间/天气），其余原样发送：",
@@ -40,7 +45,7 @@ const str = (description: string, max?: number) => ({ type: "string", descriptio
 const pageFields = {
   title: str(`标题，8 个字以内最好看（最多 ${LIMITS.title} 字）`, LIMITS.title),
   body: str("正文，第一人称、平实，150–250 字、2–3 段，支持 Markdown；段与段之间空一行", LIMITS.body),
-  date: str("日期 YYYY-MM-DD，不填是今天"),
+  date: str("日期 YYYY-MM-DD，不填是今天；写未来的日子 + published 就是定时发布，到那天读者才看得到"),
   latin: str("英文小注，一句短的英文", LIMITS.latin),
   aside: str("页眉小字，比如「周一，忙而有序」", LIMITS.aside),
   stamp: str("印章，一个汉字，比如「记」", LIMITS.stamp),
@@ -54,7 +59,7 @@ const pageFields = {
   weather: str("那天的天气，不知道就留空，不要编造", LIMITS.weather),
   quote: str("页脚引文", LIMITS.quote),
   quoteSrc: str("引文出处", LIMITS.quoteSrc),
-  status: { type: "string", enum: ["published", "draft"], description: "published 直接发布（默认）/ draft 先存草稿" },
+  status: { type: "string", enum: ["published", "draft"], description: "published 直接发布（默认；日期在未来就是定时发布）/ draft 先存草稿" },
   photos: {
     type: "array", maxItems: 3,
     items: {
@@ -101,7 +106,7 @@ const TOOLS = [
   },
   {
     name: "create_entry",
-    description: "写一页新的：默认直接发布（status: \"published\"），也可以先存草稿（status: \"draft\"）。带图先 upload_photo，再把 key 放进 photos。返回这一页的 id 和链接。",
+    description: "写一页新的：默认直接发布（status: \"published\"），也可以先存草稿（status: \"draft\"）；日期写未来的日子就是定时发布，到那天自己出现（返回带 scheduled 和 publishDate）。带图先 upload_photo，再把 key 放进 photos。返回这一页的 id 和链接。",
     inputSchema: { type: "object", properties: pageFields, required: ["title"] },
   },
   {
@@ -130,6 +135,32 @@ const TOOLS = [
     inputSchema: { type: "object", properties: idField, required: ["id"] },
   },
   {
+    name: "add_jot",
+    description: "记一条随手记：白天的一句话，晚上会被写进当天的草稿页。可以带 #laptop 这样的插画标签（# 后面是插画名），写页时参考。一条最多 1000 字。",
+    inputSchema: { type: "object", properties: { text: str("随手记的一句话", 1000) }, required: ["text"] },
+  },
+  {
+    name: "list_jots",
+    description: "列出最近的随手记（新的在前），含是否已经被写进某一页（usedIn）。",
+    inputSchema: {
+      type: "object",
+      properties: { limit: { type: "integer", minimum: 1, maximum: 200, description: "最多几条，默认 20" } },
+    },
+  },
+  {
+    name: "delete_jot",
+    description: "删一条随手记。随手记不进回收站，删了就没了——主人确认要删再删。",
+    inputSchema: { type: "object", properties: { id: str("随手记的 id（add_jot / list_jots 给的）") }, required: ["id"] },
+  },
+  {
+    name: "cleanup_orphan_photos",
+    description: "清理图库里没人用的照片（传了却没挂上页的插画等）：被页（含草稿、定时页）、回收站或封面引用的不会动。默认 dryRun: true 只报数量、总大小和 key 列表；主人确认后再 dryRun: false 真删，删之前会再复核一遍，刚挂上页的图会被留下并说明。",
+    inputSchema: {
+      type: "object",
+      properties: { dryRun: { type: "boolean", description: "true 只预览不删（默认）/ false 真删" } },
+    },
+  },
+  {
     name: "export_entries",
     description: "导出整本手帐做备份：一份 JSON，含全部页（草稿也在）、全部随手记和手帐设置；不带任何密钥和令牌，照片只给 key 和 /img/ 路径（文件本体在 R2 里，按 key 对照）。体积可能不小，主人让你备份时才用。",
     inputSchema: { type: "object", properties: {} },
@@ -145,6 +176,9 @@ const toolOk = (value: unknown) => ({
 const toolErr = (message: string) => ({ content: [{ type: "text", text: message }], isError: true });
 
 const pageUrl = (c: C, id: string) => `${new URL(c.req.url).origin}/p/${id}`;
+/** a scheduled page says so, and when it will appear */
+const scheduledNote = (c: C, e: { date: string; status: string }) =>
+  isScheduled(e, journalToday(c.env)) ? { scheduled: true, publishDate: e.date } : {};
 const readRow = (c: C, id: string) => c.env.DB.prepare("SELECT * FROM entries WHERE id=?").bind(id).first();
 const withUrl = (c: C, e: Entry) => ({ ...e, url: pageUrl(c, e.id) });
 
@@ -217,7 +251,7 @@ async function callTool(c: C, name: string, args: Args) {
       ).bind(...(status ? [status, limit] : [limit])).all();
       return toolOk(results.map((r) => {
         const e = rowToEntry(r);
-        return { id: e.id, date: e.date, title: e.title, status: e.status, aside: e.aside, stamp: e.stamp, mood: e.mood, stickers: e.stickers, updatedAt: e.updatedAt };
+        return { id: e.id, date: e.date, title: e.title, status: e.status, ...scheduledNote(c, e), aside: e.aside, stamp: e.stamp, mood: e.mood, stickers: e.stickers, updatedAt: e.updatedAt };
       }));
     }
     case "get_entry": {
@@ -249,7 +283,8 @@ async function callTool(c: C, name: string, args: Args) {
       try { await insertPage(c, e, id, now); }
       catch (err) { if (err instanceof HttpError) return toolErr(err.message); throw err; }
       await bumpVersion(c.env);
-      return toolOk({ id, date: e.date, title: e.title, status: e.status || "published", url: pageUrl(c, id) });
+      const status = e.status || "published";
+      return toolOk({ id, date: e.date, title: e.title, status, ...scheduledNote(c, { date: e.date, status }), url: pageUrl(c, id) });
     }
     case "update_entry": {
       const row = argId(args) ? await readRow(c, argId(args)) : null;
@@ -274,7 +309,7 @@ async function callTool(c: C, name: string, args: Args) {
       await c.env.DB.prepare("UPDATE entries SET status=?, updated_at=? WHERE id=?").bind(status, Date.now(), argId(args)).run();
       await bumpVersion(c.env);
       const e = rowToEntry(row);
-      return toolOk({ id: e.id, date: e.date, title: e.title, status, url: pageUrl(c, e.id) });
+      return toolOk({ id: e.id, date: e.date, title: e.title, status, ...scheduledNote(c, { date: e.date, status }), url: pageUrl(c, e.id) });
     }
     case "delete_entry": {
       // soft (data.ts): the page, its photos, card and lock wait in the trash until restored or emptied
@@ -286,6 +321,23 @@ async function callTool(c: C, name: string, args: Args) {
       if (!argId(args)) return toolErr("这一页不存在");
       const r = await restoreTrash(c.env, { entryId: argId(args) });
       return r.ok ? toolOk(withUrl(c, r.entry)) : toolErr(r.error);
+    }
+    case "add_jot": {
+      const r = await addJot(c.env, args.text);
+      return r.ok ? toolOk(r.jot) : toolErr(r.error);
+    }
+    case "list_jots":
+      return toolOk({ jots: await listJots(c.env, Math.floor(Number(args.limit)) || 20) });
+    case "delete_jot": {
+      if (!argId(args) || !(await deleteJot(c.env, argId(args)))) return toolErr("这条随手记不存在");
+      return toolOk({ ok: true, id: argId(args) });
+    }
+    case "cleanup_orphan_photos": {
+      const found = await orphanPhotos(c.env);
+      if (args.dryRun !== false)
+        return toolOk({ dryRun: true, count: found.count, totalBytes: found.totalBytes, orphans: found.orphans });
+      const r = await deleteOrphanPhotos(c.env, found.orphans.map((o) => o.key));
+      return toolOk({ dryRun: false, deleted: r.deleted.length, deletedKeys: r.deleted, kept: r.kept, totalBytes: found.totalBytes });
     }
     case "export_entries":
       return toolOk(await exportData(c.env));

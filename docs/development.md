@@ -63,15 +63,16 @@ src/meting.ts           取一首歌的全部逻辑（没有路由，测试直�
 src/qweather.ts         和风天气（没有路由，测试直接用）
 src/ua.ts               Worker 请求别的服务时用的名字
 src/compose.ts          调 Claude 把随手记写成一页
-src/mcp.ts              MCP 服务：POST /api/mcp（Bearer 令牌，10 个工具，含 upload_photo 带图发布、回收站恢复、导出备份）、后台生成/吊销令牌
+src/mcp.ts              MCP 服务：POST /api/mcp（Bearer 令牌，14 个工具，含 upload_photo 带图发布、随手记、孤儿照片清理、回收站恢复、导出备份）、后台生成/吊销令牌
 src/data.ts             导出备份（不带秘密）和回收站：软删、恢复、彻底删（后台与 MCP 共用）
+src/feed.ts             RSS（/rss.xml）、sitemap（/sitemap.xml）、robots.txt：只收已发布、已到日期、没上锁的页
 src-build/              页面源文件和生成脚本
   design/               示例页、封面、扉页、封底的设计稿
   book3d/               立体的书的源码（index.js、raster.js、curl.mjs……）
   build.py              生成 index.html、admin/index.html、techo.css
 schema.sql              D1 表结构（新建数据库用，可重复执行）
 migrations/             旧数据库升级用的 SQL
-tests/                  测试（`npm test`，23 个文件）：立体的书、Meting、和风天气、天气按小时的写法、账单、文件版本号、Worker 的路由、MCP、后台布局……
+tests/                  测试（`npm test`，24 个文件）：立体的书、Meting、和风天气、天气按小时的写法、账单、文件版本号、Worker 的路由、MCP、后台布局……
 wrangler.jsonc          Worker 配置（D1 / R2 已填好 ID）
 ```
 
@@ -88,7 +89,7 @@ npm run dev                        # http://localhost:8787 ，后台 http://loca
 
 ```bash
 npm run typecheck
-npm test                          # tests/*.test.mjs（22 个文件）：立体书的动作、Meting、和风天气、账单、MCP、后台布局……
+npm test                          # tests/*.test.mjs（24 个文件）：立体书的动作、Meting、和风天气、账单、MCP、后台布局……
 python3 src-build/build.py && npm run build:3d && git diff --exit-code -- public
 ```
 
@@ -113,11 +114,11 @@ python3 src-build/build.py && npm run build:3d && git diff --exit-code -- public
 |---|---|---|
 | 浏览器：`/assets/*`、`/vendor/*` | 脚本和样式，一年（`public/_headers`，`immutable`） | 引用它们的地方带 `?v=<版本>`，文件或它引用的文件变了版本就变（`src-build/stamp.py`） |
 | 浏览器：页面、首页、`/api/entries` | 存着，但每次先问（`no-cache`）；没变回 304，不用下载 | `ETag` 是回答内容的哈希（`src/etag.ts`） |
-| 边缘（Workers Cache API，`src/cache.ts`）：首页、`/api/entries` 的每种视图和分段 | 不带口令的读者看到的那一份，数据库里只读一行 | 键里有部署 id 和数据版本，见下 |
+| 边缘（Workers Cache API，`src/cache.ts`）：首页、`/api/entries` 的每种视图和分段、RSS、sitemap | 不带口令的读者看到的那一份，数据库里只读一行 | 键里有部署 id 和数据版本，见下 |
 | 浏览器和 CDN：`/p/`、`/card/`、`/img/` | 分享页 5 分钟、卡片 1 小时、图片一年 | 图片的键是随机 UUID，永远不重用；上了锁的页不缓存 |
 
 **边缘缓存怎么工作**
-- 键：`https://cache.internal/<名字>/<部署 id>/<数据版本>?<view、limit、before>`。别的查询参数不进键；出错的请求（400）不存。
+- 键：`https://cache.internal/<名字>/<部署 id>/<数据版本>/<今天日期>?<view、limit、before>`。别的查询参数不进键；出错的请求（400）不存。**今天日期**（手帐时区）进键，是为了定时发布：`status='published'` 且日期在未来的页读者一律看不到（`selectEntries` 的 where 里有 `date<=今天`，分享页和分享卡在 `src/share.ts` 单独判 404），到了那天没有写入发生、数据版本不会变，靠键里的日期跨天自动换一份缓存，页自己出现；ETag 仍是内容哈希，304 行为不变。
 - **数据版本**是 `settings` 表里 `key='_v'` 那一行（读者和后台都看不到，不用迁移）。每次请求先读它，键里带着它。**每次改了读者能看到的东西（新建 / 改 / 发布 / 取消发布 / 删除一页、上锁和改口令、保存设置），写完数据库之后 `bumpVersion` 写一个新的版本**，旧的缓存立刻作废，读者下一次刷新就是新的。每晚写的草稿和随手记读者看不到，不用升。`tests/cache.test.mjs` 会检查：所有写这几张表的文件都调了 `bumpVersion`。
 - **部署 id**（`wrangler.jsonc` 的 `version_metadata`）：新部署换一批键，旧代码存的东西不会混进来。
 - 带 `X-Techo-Keys` 的请求（打开过上了锁的页的读者）不走缓存，也不往里存，照旧现算，响应头 `X-Cache: BYPASS`。命中是 `HIT`，没命中是 `MISS`；本地 `wrangler dev` 默认不用（改了页面立刻能看到），想试就 `--var CACHE_LOCAL:1`。
@@ -166,6 +167,9 @@ npx wrangler d1 execute techo-db --remote --file=migrations/0004_font.sql
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | GET | `/api/entries` | 已发布的日记页（按日期）；上了锁、没给口令的只有日期。口令令牌放在 `X-Techo-Keys` 请求头里。按页面需要给不同的量：`?view=index`（不带正文，只带前 100 个字的 `excerpt`：时间线用）、`?view=map`（只有带地点的页，只有地图要画的字段）、`?view=cards`（只有带卡片或网易云链接的页才带正文：书架、票夹、账本用），不写就是全部（书要排每一个字）。`?limit=100`（最多 500）只给一段，新的在前，`&before=<页的 id>` 给那一页之前的一段，另外带 `page: {total, days, first, last, more}` 说明整本是多少。带 `ETag`，没变时对 `If-None-Match` 回 304；`Cache-Control: private, no-cache`，`Vary: X-Techo-Keys` |
+| GET | `/rss.xml` | RSS 2.0：最新 50 页已发布、已到日期、没上锁的页（整本/整天/单页锁都排除），标题、`/p/<id>` 链接、pubDate（页日期在手帐时区的零点）、正文摘要；channel 用设置的 siteTitle/siteDesc。带 ETag/304，边缘缓存同上 |
+| GET | `/sitemap.xml` | 静态页（`/`、`/timeline/`、`/shelf/`、`/map/`、`/year/`、`/tickets/`、`/bills/`）+ 每页同口径的 `/p/<id>`（lastmod 为 updatedAt 日期） |
+| GET | `/robots.txt` | 由 Worker 回答（不是静态文件）：允许抓取、`Disallow: /admin/` 和 `/api/`，Sitemap 行写当前 origin 的绝对地址，fork 换域名不用改文件 |
 | POST | `/api/unlock` | 用口令换一个 12 小时有效的令牌（`{"scope", "password"}`） |
 | GET | `/api/settings` | 手帐设置（没设置过的项返回默认值；不含 AI 三项） |
 | GET | `/api/meting?id=` | 网易云歌曲（经 Meting，带上设置里的 token）：`{title, artist, url, pic, lrc}`；放不了的歌 `url` 为空，另有 `why` |
@@ -202,11 +206,13 @@ npx wrangler d1 execute techo-db --remote --file=migrations/0004_font.sql
 | POST | `/api/admin/fonts?name=` | 上传一个字体（请求体是字体文件本身，woff2 / woff / ttf / otf，≤3MB，最多 8 个），返回 `{font, customFonts}` |
 | DELETE | `/api/admin/fonts/:id` | 删一个字体（用到它的整本和页改回默认） |
 | GET | `/font/<uuid>.<ext>` | 上传的字体文件（公开，长缓存） |
+| GET | `/api/admin/photos/orphans` | 未引用照片预览：R2 `p/` 全量减去被页（草稿/定时也算）、回收站、封面、正文 `/img/` 链接引用的，返回数量、总大小、清单 |
+| POST | `/api/admin/photos/orphans/delete` | 删预览过的未引用照片（`{"keys": [...]}`）：服务端复核，仍没人引用的才删，返回删了几张、留下了哪些及原因 |
 | POST | `/api/admin/photos/migrate` | 把旧照片搬进日期文件夹：`{"step": "preview\|copy\|cleanup", "limit": 4}`，见[使用说明 · 照片在 R2 里的位置](guide.md#照片在-r2-里的位置) |
 | POST | `/api/admin/lookup` | 查书、影视、音乐（`{"q": "书名或链接", "kind": "book\|film\|music"}`，数据来自 NeoDB，ISBN 退到 Open Library）；贴链接时 NeoDB 还在抓会返回 `{"pending": true}` |
 | POST | `/api/admin/cover` | 把一张远程封面存进 R2（`{"url": "https://…"}`，≤10MB 的图片），返回 `{"key": "p/….jpg"}` |
 | GET | `/api/admin/meting?id=&api=` | 「试一下」：用还没保存的 Meting 地址（和请求头 `x-meting-token` 里的 token）取一首歌 |
 | GET | `/api/admin/weather?date=&lat=&lon=` | 和风天气查那天的天气：`{"weather": "多云转小雨 15~25°"}`；没配 KEY 时 404 `{"off": true}`。「试一下」用请求头 `x-qweather-key` 和 `&host=` 带上还没保存的 KEY 和 Host |
-| POST | `/api/mcp` | MCP 服务（Streamable HTTP，无状态，JSON-RPC 2.0）：`Authorization: Bearer <令牌>` 鉴权，工具 `list_entries` / `get_entry` / `upload_photo` / `create_entry` / `update_entry` / `publish_entry` / `unpublish_entry` / `delete_entry`（移到回收站）/ `restore_entry` / `export_entries`，见[使用说明 · MCP](guide.md#mcp让-ai-发文章) |
+| POST | `/api/mcp` | MCP 服务（Streamable HTTP，无状态，JSON-RPC 2.0）：`Authorization: Bearer <令牌>` 鉴权，工具 `list_entries` / `get_entry` / `upload_photo` / `create_entry` / `update_entry` / `publish_entry` / `unpublish_entry` / `delete_entry`（移到回收站）/ `restore_entry` / `add_jot` / `list_jots` / `delete_jot` / `cleanup_orphan_photos`（默认 dryRun）/ `export_entries`，见[使用说明 · MCP](guide.md#mcp让-ai-发文章) |
 | GET / POST / DELETE | `/api/admin/mcp/token` | MCP 令牌：看状态（`{tokenSet, source, tail}`）/ 生成新令牌（全文只返回这一次，旧的立即失效）/ 吊销 |
 | POST | `/api/admin/netease` | 认出一首网易云的歌（`{"q": "链接、App 分享的文字或 ID"}`，`163cn.tv` 短链接跟着跳转去认），返回 `{"id": "186016"}` |

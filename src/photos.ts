@@ -139,3 +139,78 @@ admin.post("/api/admin/photos/migrate", async (c) => {
   const rest = objects.length - gone.length;
   return c.json({ step, deleted: gone.length, kept: kept.slice(0, 30), keptCount: kept.length, loose: rest, looseTruncated: truncated });
 });
+
+/* ---------------- orphan photos: in R2, pointed at by nothing ----------------
+   A photo is used when a page holds it (drafts and scheduled pages too), a trashed page holds it (the
+   restore brings it back), the cover shows it (settings.coverPhotos), or a page's words link it
+   (/img/p/… written by hand). Everything else under p/ is an orphan: uploaded and never attached,
+   a NeoDB cover not taken, a page edited before its old photos were deleted. cards/ and fonts/ are
+   not photos and never counted. Preview first, delete after saying so — and the delete asks again
+   what is used, so a photo attached since the preview is kept. */
+
+const PHOTO_IN_BODY = /p\/(?:20\d\d\/(?:0[1-9]|1[0-2])\/(?:0[1-9]|[12]\d|3[01])\/)?[0-9a-f-]{36}\.(?:jpg|png|webp|gif)/g;
+
+/** every photo key something points at */
+export async function referencedPhotoKeys(env: Env): Promise<Set<string>> {
+  const used = new Set<string>();
+  const { results } = await env.DB.prepare("SELECT photo_key, body FROM entries").all<{ photo_key: string; body: string }>();
+  for (const r of results) {
+    for (const k of csv(r.photo_key || "")) used.add(k);
+    for (const k of String(r.body || "").match(PHOTO_IN_BODY) || []) used.add(k);
+  }
+  try {
+    const { results: trash } = await env.DB.prepare("SELECT payload FROM trash").all<{ payload: string }>();
+    for (const t of trash) {
+      try { for (const k of csv(String((JSON.parse(t.payload) as Record<string, unknown>).photo_key || ""))) used.add(k); } catch { /* a broken payload points at nothing */ }
+    }
+  } catch { /* no trash table yet: nothing trashed */ }
+  const cover = await env.DB.prepare("SELECT value FROM settings WHERE key='coverPhotos'").first<{ value: string }>();
+  for (const k of csv(cover?.value || "")) used.add(k);
+  return used;
+}
+
+export type OrphanPhoto = { key: string; size: number; uploaded: string };
+
+/** the photos in R2 that nothing points at, oldest first */
+export async function orphanPhotos(env: Env): Promise<{ orphans: OrphanPhoto[]; count: number; totalBytes: number }> {
+  if (!env.PHOTOS) return { orphans: [], count: 0, totalBytes: 0 };
+  const used = await referencedPhotoKeys(env);
+  const orphans: OrphanPhoto[] = [];
+  let cursor: string | undefined;
+  do {
+    const page = await env.PHOTOS.list({ prefix: "p/", limit: 1000, cursor });
+    for (const o of page.objects) if (!used.has(o.key)) orphans.push({ key: o.key, size: o.size, uploaded: o.uploaded.toISOString() });
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+  orphans.sort((a, b) => a.uploaded.localeCompare(b.uploaded) || a.key.localeCompare(b.key));
+  return { orphans, count: orphans.length, totalBytes: orphans.reduce((n, o) => n + o.size, 0) };
+}
+
+/** delete the named photos, but only the ones still orphaned when asked again: a key something has
+    come to point at since the preview is kept, and said so. */
+export async function deleteOrphanPhotos(env: Env, keys: string[]): Promise<{ deleted: string[]; kept: { key: string; why: string }[] }> {
+  const used = await referencedPhotoKeys(env);
+  const deleted: string[] = [], kept: { key: string; why: string }[] = [];
+  for (const key of [...new Set(keys)]) {
+    if (!key.startsWith("p/")) kept.push({ key, why: "不在照片文件夹里" });
+    else if (used.has(key)) kept.push({ key, why: "已经有页面在用它" });
+    else deleted.push(key);
+  }
+  if (deleted.length && env.PHOTOS) await env.PHOTOS.delete(deleted);
+  return { deleted, kept };
+}
+
+admin.get("/api/admin/photos/orphans", async (c) => {
+  c.header("Cache-Control", "no-store");
+  return c.json(await orphanPhotos(c.env));
+});
+
+admin.post("/api/admin/photos/orphans/delete", async (c) => {
+  const o = (await c.req.json().catch(() => null)) as { keys?: unknown } | null;
+  const keys = Array.isArray(o?.keys) ? o.keys.filter((k): k is string => typeof k === "string" && k.length <= 200) : [];
+  if (!keys.length) return bad(c, 400, "没有要删的");
+  if (keys.length > 1000) return bad(c, 400, "一次最多删 1000 张");
+  c.header("Cache-Control", "no-store");
+  const r = await deleteOrphanPhotos(c.env, keys);
+  return c.json({ deleted: r.deleted.length, kept: r.kept });
+});

@@ -11,6 +11,30 @@ export const admin = new Hono<HonoEnv>();
    Newest first, a page at a time (?limit, at most 200; ?before=<createdAt>.<id> for the page after), searched
    (?q, in the words) and filtered (?state=unused: not yet in a page, used: already in one). */
 type JotRow = { id: string; text: string; created_at: number; used_in: string };
+export type Jot = { id: string; text: string; createdAt: number; usedIn: string };
+const jotOf = (r: JotRow): Jot => ({ id: r.id, text: r.text, createdAt: r.created_at, usedIn: r.used_in });
+
+/** one jot, the admin's rules (the MCP tools write by the same): trimmed, not empty, at most 1000 characters.
+    A #sticker tag in the words (「站会 #laptop」) is kept as written — the nightly page reads it as a hint. */
+export async function addJot(env: Env, raw: unknown): Promise<{ ok: true; jot: Jot } | { ok: false; error: string }> {
+  const text = typeof raw === "string" ? raw.replace(/\r\n/g, "\n").trim() : "";
+  if (!text) return { ok: false, error: "写点什么再记" };
+  if ([...text].length > 1000) return { ok: false, error: "一条最多 1000 字" };
+  const id = crypto.randomUUID(), now = Date.now();
+  await env.DB.prepare("INSERT INTO jots (id, text, created_at) VALUES (?,?,?)").bind(id, text, now).run();
+  return { ok: true, jot: { id, text, createdAt: now, usedIn: "" } };
+}
+/** the newest jots first */
+export async function listJots(env: Env, limit = 20): Promise<Jot[]> {
+  const n = Math.min(200, Math.max(1, Math.floor(limit) || 20));
+  const { results } = await env.DB.prepare("SELECT id, text, created_at, used_in FROM jots ORDER BY created_at DESC, id DESC LIMIT ?").bind(n).all<JotRow>();
+  return results.map(jotOf);
+}
+/** delete one jot for good (jots have no trash: a line, not a page); false when there is no such jot */
+export async function deleteJot(env: Env, id: string): Promise<boolean> {
+  const r = await env.DB.prepare("DELETE FROM jots WHERE id=?").bind(id).run();
+  return !!r.meta.changes;
+}
 admin.get("/api/admin/jots", async (c) => {
   const q = (c.req.query("q") || "").trim().slice(0, 100);
   const state = c.req.query("state");
@@ -34,7 +58,7 @@ admin.get("/api/admin/jots", async (c) => {
   const today = localDay(c.env.TIMEZONE || "Asia/Shanghai").date;
   const locks = await loadLocks(c.env);
   return c.json({
-    jots: rows.map((r) => ({ id: r.id, text: r.text, createdAt: r.created_at, usedIn: r.used_in })),
+    jots: rows.map(jotOf),
     more: page.results.length > limit, total: all?.n || 0, unused: all?.unused || 0, matched: matched?.n || 0,
     today, todayLocked: locks.has(dayScope(today)),
   });
@@ -52,17 +76,12 @@ admin.post("/api/admin/jots/delete", async (c) => {
 
 admin.post("/api/admin/jots", async (c) => {
   const o = (await c.req.json().catch(() => null)) as Record<string, unknown> | null;
-  const text = typeof o?.text === "string" ? o.text.replace(/\r\n/g, "\n").trim() : "";
-  if (!text) return bad(c, 400, "写点什么再记");
-  if ([...text].length > 1000) return bad(c, 400, "一条最多 1000 字");
-  const id = crypto.randomUUID(), now = Date.now();
-  await c.env.DB.prepare("INSERT INTO jots (id, text, created_at) VALUES (?,?,?)").bind(id, text, now).run();
-  return c.json({ jot: { id, text, createdAt: now, usedIn: "" } }, 201);
+  const r = await addJot(c.env, o?.text);
+  return r.ok ? c.json({ jot: r.jot }, 201) : bad(c, 400, r.error);
 });
 
 admin.delete("/api/admin/jots/:id", async (c) => {
-  const r = await c.env.DB.prepare("DELETE FROM jots WHERE id=?").bind(c.req.param("id")).run();
-  if (!r.meta.changes) return bad(c, 404, "这条不存在");
+  if (!(await deleteJot(c.env, c.req.param("id")))) return bad(c, 404, "这条不存在");
   return c.json({ ok: true });
 });
 

@@ -389,6 +389,9 @@ body.admin{height:auto}
 .admin .pst{font:500 11px/1 var(--print);border-radius:999px;padding:4px 9px;white-space:nowrap}
 .admin .pst.pub{color:#5d6b1c;background:rgba(138,154,43,.14)}
 .admin .pst.draft{color:var(--red-deep);border:1px solid var(--red)}
+.admin .pst.sched{color:var(--teal-deep,#3f6f7c);border:1px dashed var(--teal,#6a98a3)}
+.admin .tag.sched{color:var(--teal-deep,#3f6f7c);border-color:var(--teal,#6a98a3)}
+.admin .tagd.sched{color:var(--teal-deep,#3f6f7c);border:1px dashed var(--teal,#6a98a3)}
 @media (max-width:700px){
   .admin .ptools{top:0}
   .admin .prowi{grid-template-columns:16px 48px minmax(0,1fr);gap:10px;padding:8px 10px}

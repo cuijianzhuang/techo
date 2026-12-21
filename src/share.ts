@@ -1,7 +1,7 @@
 import { Hono } from "hono";
 import { getCookie } from "hono/cookie";
 import { SESSION_COOKIE, authProblem, isLocal, sessionLogin } from "./auth";
-import { CARD_KEY, ENTRY_ID, PHOTO_KEY, photoId, rowToEntry } from "./entries";
+import { CARD_KEY, ENTRY_ID, PHOTO_KEY, isScheduled, journalToday, photoId, rowToEntry } from "./entries";
 import { type Env, type HonoEnv } from "./env";
 import { loadLocks, lockOf, openScopes } from "./locks";
 import { SETTING_DEFAULTS, loadSettings } from "./settings";
@@ -15,18 +15,22 @@ export const pub = new Hono<HonoEnv>();
    straight on to the book at that page. The picture is the page's card (/card/<id>.jpg, drawn by the admin
    when the page is published), else its first photo, else /og.png. A locked page shares nothing but that
    it is one. */
-/** a published page that isn't locked (the only kind with a card or a preview), or null */
+/** a published page that isn't locked (the only kind with a card or a preview), or null. A scheduled page
+    (published, dated after today) is "scheduled": its link is a 404 until its day, like a draft's card. */
 async function sharedEntry(env: Env, id: string) {
   if (!ENTRY_ID.test(id)) return null;
   const row = await env.DB.prepare("SELECT * FROM entries WHERE id=? AND status='published'").bind(id).first<Record<string, unknown>>();
   if (!row) return null;
-  const locked = !!lockOf(await loadLocks(env), { id, date: String(row.date) });
-  return { entry: rowToEntry(row), locked };
+  const entry = rowToEntry(row);
+  if (isScheduled(entry, journalToday(env))) return "scheduled" as const;
+  const locked = !!lockOf(await loadLocks(env), { id, date: entry.date });
+  return { entry, locked };
 }
 
 pub.get("/p/:id", async (c) => {
   const id = c.req.param("id"), settings = await loadSettings(c.env), origin = new URL(c.req.url).origin;
   const found = await sharedEntry(c.env, id);
+  if (found === "scheduled") return c.notFound();
   const site = settings.siteTitle || SETTING_DEFAULTS.siteTitle;
   let title = site, desc = settings.siteDesc, image = origin + "/og.png";
   if (found && !found.locked) {
@@ -53,7 +57,7 @@ ${m("og:image", image)}${image.includes("/card/") || image.endsWith("/og.png") ?
 pub.get("/card/:file", async (c) => {
   const m = /^([\w-]{1,64})\.jpg$/.exec(c.req.param("file"));
   const found = m && (await sharedEntry(c.env, m[1]));
-  if (!found || found.locked) return c.notFound();
+  if (!found || found === "scheduled" || found.locked) return c.notFound();
   const obj = await c.env.PHOTOS.get(CARD_KEY(m[1]));
   if (!obj) return c.notFound();
   const h = new Headers();
