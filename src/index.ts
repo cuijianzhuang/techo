@@ -16,6 +16,7 @@ import { admin as draftsAdmin, composeToday, ComposeSkip } from "./drafts";
 import { admin as lookupAdmin } from "./lookup";
 import { admin as weatherAdmin } from "./weather";
 import { pub as mcpPub, admin as mcpAdmin } from "./mcp";
+import { admin as dataAdmin } from "./data";
 
 /* The Worker: each part of the site is a module with its routes in a sub-app (`pub` for what a reader can reach,
    `admin` for what needs the login), mounted here. The order is the order the routes were once written in. */
@@ -45,6 +46,7 @@ app.route("/", lookupAdmin);   // NeoDB, covers
 app.route("/", musicAdmin);    // 网易云
 app.route("/", weatherAdmin);  // the day's weather
 app.route("/", mcpAdmin);      // the MCP token
+app.route("/", dataAdmin);     // export, the trash
 
 app.all("/api/*", (c) => bad(c, 404, "没有这个接口"));
 app.onError((err, c) => {

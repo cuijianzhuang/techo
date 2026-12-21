@@ -198,7 +198,8 @@ test('every file that writes pages, locks or settings bumps the data version', (
   const exempt = new Set(['entries.ts', 'drafts.ts', 'cache.ts', 'ai.ts']);
   const bad = readdirSync(dir).filter((f) => f.endsWith('.ts') && !exempt.has(f) && writes.test(readFileSync(dir + f, 'utf8')) && !/bumpVersion\(/.test(readFileSync(dir + f, 'utf8')));
   assert.deepEqual(bad, []);
-  // and where it does, one bump per write path: locks (2), entries (3: new, edited, taken down), settings (1)
+  // and where it does, one bump per write path: locks (2), entries (2: new, edited — taking a page down
+  // moved to data.ts with the trash: trashed, restored, emptied), settings (1), data (3)
   const count = (f) => (readFileSync(dir + f, 'utf8').match(/await bumpVersion\(/g) || []).length;
-  assert.deepEqual([count('locks.ts'), count('admin-entries.ts'), count('settings.ts')], [2, 3, 1]);
+  assert.deepEqual([count('locks.ts'), count('admin-entries.ts'), count('settings.ts'), count('data.ts')], [2, 2, 1, 3]);
 });

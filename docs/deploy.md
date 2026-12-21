@@ -83,6 +83,7 @@ Worker `techo` → **Settings** → **Domains & Routes** → **Add** → **Custo
 | `migrations/0002_locks.sql` | 口令（可以重复跑） |
 | `migrations/0003_place_weather.sql` | 地点、坐标、天气（没跑之前照常能写，只是不能填这几项） |
 | `migrations/0004_font.sql` | 每一页可以单独选字体（没跑之前照常能写，只是选不了每页的字体） |
+| `migrations/0005_trash.sql` | 回收站（Worker 第一次用到时也会自己建表，不跑也能用） |
 
 ```bash
 npx wrangler d1 execute techo-db --remote --file=migrations/0004_font.sql

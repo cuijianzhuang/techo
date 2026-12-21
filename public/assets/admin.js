@@ -41,7 +41,7 @@
   const SET_PAGES=[
     {key:'look',title:'外观',sum:'主题 · 封面 · 纸张 · 字体 · 扉页 · 封底',parts:['theme','cover','paper','font','readme','back']},
     {key:'read',title:'阅读',sum:'翻页方式 · 桌面天气 · 示例页 · 加密',parts:['mode','weatherdesk','samples','lock']},
-    {key:'site',title:'站点',sum:'标题和介绍 · 联系方式',parts:['site','contact']},
+    {key:'site',title:'站点',sum:'标题和介绍 · 联系方式 · 数据',parts:['site','contact','data']},
     {key:'svc',title:'接入服务',sum:'网易云音乐 · 天气 · 地图 · AI · MCP · 照片文件夹',parts:['music','weather','map','ai','mcp','photos']}];
   const isSet=v=>typeof v==='string'&&v.startsWith('set:');
   SET_PAGES.forEach(pg=>{
@@ -267,6 +267,7 @@
         map:()=>['地图','Mapbox：足迹地图页（/map/）、日记页上的小地图、编辑页的选点地图和地名查询。',[mapField()]],
         ai:()=>['AI','写草稿和补全用的模型：「随手记」里的「现在就写一页」、每晚的自动草稿、编辑页的「AI 补全」。只给后台看，不会出现在主页上。',[aiField()]],
         mcp:()=>['MCP','让 AI 客户端（Claude Code、Codex 或任何 MCP 客户端）直接写手帐：一句话让它写一页并发布，还能按主题生成插画带图一起发，也可以列出、修改、发布、删除已有的页。凭一个令牌进门，令牌只在这里生成。',[mcpField()]],
+        data:()=>['数据','整本手帐的备份，和删掉的页（回收站）。',[dataField()]],
         contact:()=>['联系方式','显示在「写信给我」那一页。',[
           field('邮箱','email','email',{ph:'you@example.com',max:120}),
           field('GitHub 地址','github','url',{ph:'https://github.com/你的用户名',hint:'要以 https:// 开头',max:200}),
@@ -331,10 +332,10 @@
       danger.appendChild(sh);
     }
     if(sel!=='new'){
-      const del=el('button','b warn small','删除这一页');del.type='button';
+      const del=el('button','b warn small','移到回收站');del.type='button';
       del.onclick=()=>{
-        const c=el('span','confirm','删除后不能恢复，确定？');
-        const yes=el('button','b warn small','删除');yes.type='button';
+        const c=el('span','confirm','移到回收站？之后还能恢复。');
+        const yes=el('button','b warn small','移到回收站');yes.type='button';
         const no=el('button','b small','取消');no.type='button';
         c.append(yes,no);del.replaceWith(c);
         no.onclick=()=>c.replaceWith(del);
@@ -434,9 +435,9 @@
         const act=(t,cls,fn)=>{const b=el('button','b small'+(cls?' '+cls:''),t);b.type='button';b.onclick=fn;bulk.appendChild(b);return b;};
         act('发布',null,()=>setStatus(ids,'published'));
         act('改回草稿',null,()=>setStatus(ids,'draft'));
-        const del=act('删除','warn',()=>{
-          const c=el('span','confirm','删除 '+ids.length+' 页，连同照片，不能恢复。确定？');
-          const yes=el('button','b warn small','删除');yes.type='button';yes.onclick=()=>removeAll(ids);
+        const del=act('移到回收站','warn',()=>{
+          const c=el('span','confirm','把 '+ids.length+' 页移到回收站？之后还能恢复。');
+          const yes=el('button','b warn small','移到回收站');yes.type='button';yes.onclick=()=>removeAll(ids);
           const no=el('button','b small','取消');no.type='button';no.onclick=()=>c.replaceWith(del);
           c.append(yes,no);del.replaceWith(c);
         });
@@ -500,12 +501,12 @@
     let done=0;const failed=[];
     for(const id of ids){
       const en=entries.find(e=>e.id===id);if(!en)continue;
-      status('正在删除……（'+(done+failed.length+1)+' / '+ids.length+'）');
+      status('正在移到回收站……（'+(done+failed.length+1)+' / '+ids.length+'）');
       try{await api('/api/admin/entries/'+encodeURIComponent(id),{method:'DELETE'});entries=entries.filter(e=>e.id!==id);done++;}
       catch(e){failed.push((en.title||'（无题）')+'：'+(e.message||'没成功'));}
     }
     busy=false;chosen.clear();drawList();drawForm();
-    status(failed.length?'删了 '+done+' 页，'+failed.length+' 页没删掉：'+failed.join('；'):'删了 '+done+' 页。',failed.length?'err':'ok');
+    status(failed.length?'移了 '+done+' 页，'+failed.length+' 页没移成：'+failed.join('；'):'已把 '+done+' 页移到回收站，在「手帐设置 → 站点 → 数据」里能恢复。',failed.length?'err':'ok');
   }
 
   /* ---------- 今天: what's there to do ----------
@@ -584,13 +585,22 @@
      that's out and not locked (a locked one shares nothing); quietly, as the page is already saved. */
   let cardLib=null;
   async function refreshCard(en){
-    if(!en||en.status!=='published'||en.locked||bookLocked||dayLocks.has(en.date))return;
+    if(!en||en.status!=='published'||en.locked||bookLocked||dayLocks.has(en.date))return false;
     try{
-      if(!cardLib)cardLib=new Promise((res,rej)=>{const s=document.createElement('script');s.src='/assets/card.js?v=8092454ab7';s.onload=()=>res(window.TechoCard);s.onerror=()=>{cardLib=null;rej(new Error('card.js'));};document.head.appendChild(s);});
+      if(!cardLib)cardLib=new Promise((res,rej)=>{const s=document.createElement('script');s.src='/assets/card.js?v=865a2d1e3b';s.onload=()=>res(window.TechoCard);s.onerror=()=>{cardLib=null;rej(new Error('card.js'));};document.head.appendChild(s);});
       const lib=await cardLib,page=T.entryPages(en,'r')[0];
       const blob=await lib.make(page,en,settings);page.remove();
       await api('/api/admin/entries/'+encodeURIComponent(en.id)+'/card',{method:'PUT',headers:{'content-type':'image/jpeg',accept:'application/json'},body:blob});
-    }catch(e){console.warn('techo: share card',e);}
+      en.hasCard=true;return true;
+    }catch(e){console.warn('techo: share card',e);return false;}
+  }
+  /* pages published without the admin (MCP) have no share card yet: on opening the admin, draw the missing
+     ones quietly in the background, one at a time; a failure is skipped and retried next time */
+  async function fillMissingCards(){
+    const missing=entries.filter(en=>en.status==='published'&&!en.hasCard&&!en.locked&&!bookLocked&&!dayLocks.has(en.date));
+    let done=0;
+    for(const en of missing)if(await refreshCard(en))done++;
+    if(done)status('补齐了 '+done+' 张分享卡。','ok');
   }
   /* publish a draft from the list of them, as it is */
   async function publish(en,btn){
@@ -1105,6 +1115,69 @@
     api('/api/admin/mcp/token').then(r=>{st=r||{};say();}).catch(()=>{now.textContent='✗ 没取到令牌状态，刷新一下再看';now.style.color='var(--red)';});
     say();
     w.append(now,fresh,acts,cfgLabel,cpActs);
+    return w;
+  }
+  /* 手帐设置 → 站点 → 数据: a backup of the whole journal (one JSON: every page, the jots, the settings —
+     never a secret; photos as their keys, the files stay in R2), and the trash pages wait in */
+  function dataField(){
+    const w=el('div');w.style.cssText='display:grid;gap:10px';
+    const acts=el('div','photo-actions'),dl=el('button','b small','导出全部（JSON）'),out=el('span','hintx');
+    dl.type='button';acts.append(dl,out);
+    dl.onclick=async()=>{
+      dl.disabled=true;out.textContent='正在导出……';out.style.color='';
+      try{
+        const r=await fetch('/api/admin/export',{credentials:'same-origin'});
+        if(!r.ok)throw new Error('导出失败（'+r.status+'）');
+        const a=el('a');a.href=URL.createObjectURL(await r.blob());
+        a.download='techo-export-'+T.todayStr()+'.json';a.click();
+        setTimeout(()=>URL.revokeObjectURL(a.href),4000);
+        out.textContent='✓ 已导出：全部页、随手记和设置（不带任何密钥令牌；照片只记 key，文件还在 R2 里）';out.style.color='var(--olive)';
+      }catch(e){out.textContent='✗ '+e.message;out.style.color='var(--red)';}
+      finally{dl.disabled=false;}
+    };
+    const th=el('div','hintx');th.textContent='回收站：删掉的页先到这里，照片和锁都留着；恢复是原样回来，彻底删除才连照片一起删掉。';
+    const list=el('div');list.style.cssText='display:grid;gap:6px';
+    const reloadEntries=async()=>{
+      const e=await api('/api/admin/entries');
+      entries=e.entries||[];bookLocked=!!e.bookLocked;dayLocks.clear();
+      entries.forEach(en=>{if(en.dayLocked)dayLocks.add(en.date);});
+      drawList();
+    };
+    const paint=async()=>{
+      list.textContent='正在看回收站……';
+      let trash=[];
+      try{trash=(await api('/api/admin/trash')).trash||[];}
+      catch(e){list.textContent='✗ 没取到回收站，刷新一下再看';return;}
+      list.textContent='';
+      if(!trash.length){list.appendChild(el('div','hintx','回收站是空的。'));return;}
+      trash.forEach(t=>{
+        const row=el('div','drow');
+        const when=new Date(t.deletedAt).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
+        const name=el('span',null,(t.title||'（无题）')+' · '+t.date.replace(/-/g,'.')+' · '+when+' 删的');
+        const btns=el('span','photo-actions');
+        const back=el('button','b small','恢复');back.type='button';
+        back.onclick=async()=>{
+          back.disabled=true;
+          try{await sendJson('POST','/api/admin/trash/'+encodeURIComponent(t.id)+'/restore',null);await reloadEntries();paint();status('「'+(t.title||'（无题）')+'」已恢复。','ok');}
+          catch(e){back.disabled=false;status(e.message||'没恢复成','err');}
+        };
+        const gone=el('button','b small warn','彻底删除');gone.type='button';
+        gone.onclick=()=>{
+          const c=el('span','confirm','连照片一起删掉，不能恢复。确定？');
+          const yes=el('button','b warn small','彻底删除');yes.type='button';
+          const no=el('button','b small','取消');no.type='button';
+          c.append(yes,no);gone.replaceWith(c);
+          no.onclick=()=>c.replaceWith(gone);
+          yes.onclick=async()=>{
+            yes.disabled=true;
+            try{await api('/api/admin/trash/'+encodeURIComponent(t.id),{method:'DELETE'});paint();status('已彻底删除。','ok');}
+            catch(e){yes.disabled=false;status(e.message||'没删掉','err');}
+          };
+        };
+        btns.append(back,gone);row.append(name,btns);list.appendChild(row);
+      });
+    };
+    w.append(acts,th,list);paint();
     return w;
   }
   /* 手帐设置 → 接入服务 → 网易云音乐: the journal's own Meting API (the public ones have all stopped answering), a token for it if it wants one, and a song to try it on */
@@ -1896,19 +1969,39 @@
     }
     return wrap;
   }
-  /* photos go up redrawn (big NAS originals shrunk to 1600px JPEG): never as they came, since a camera's EXIF
+  /* how a photo is shrunk before it goes up: the long side capped, never enlarged; a GIF is left alone
+     (it may move). Pure, so the tests can hold it to account (tests/photos.test.mjs). */
+  function shrinkPlan(w,h,max){
+    const k=Math.min(1,max/Math.max(w,h));
+    return {width:Math.max(1,Math.round(w*k)),height:Math.max(1,Math.round(h*k)),scaled:k<1};
+  }
+  const shrinkSkip=type=>type==='image/gif';
+  /* photos go up redrawn (big NAS originals shrunk to 1600px): never as they came, since a camera's EXIF
      (where it was taken, to the metre) would be public with them. What the admin wants from it is read before
-     (exifOf). */
+     (exifOf, in photoField). WebP at 0.85 where the browser can encode it, JPEG 0.85 where it can't. */
   async function shrink(file,max=1600,keepAlpha=false){
-    if(file.type==='image/gif')return file;
+    if(shrinkSkip(file.type))return file;
     let bmp;
-    try{bmp=await createImageBitmap(file);}catch(e){throw new Error('这个格式浏览器打不开，请换成 JPG 或 PNG');}
-    const k=Math.min(1,max/Math.max(bmp.width,bmp.height));
-    const c=document.createElement('canvas');c.width=Math.round(bmp.width*k);c.height=Math.round(bmp.height*k);
+    // from-image: the EXIF orientation is applied to the pixels, so a portrait photo doesn't land sideways
+    try{bmp=await createImageBitmap(file,{imageOrientation:'from-image'});}
+    catch(e){try{bmp=await createImageBitmap(file);}catch(e2){throw new Error('这个格式浏览器打不开，请换成 JPG 或 PNG');}}
+    const plan=shrinkPlan(bmp.width,bmp.height,max);
+    const c=document.createElement('canvas');c.width=plan.width;c.height=plan.height;
     c.getContext('2d').drawImage(bmp,0,0,c.width,c.height);
+    const encode=(type,q)=>new Promise(res=>c.toBlob(b=>res(b),type,q));
     // cover stickers keep a transparent background: re-encode PNG / WebP as PNG, not JPEG
-    const out=keepAlpha&&/^image\/(png|webp)$/.test(file.type)?['image/png']:['image/jpeg',0.86];
-    return await new Promise((res,rej)=>c.toBlob(b=>b?res(b):rej(new Error('压缩失败')),...out));
+    if(keepAlpha&&/^image\/(png|webp)$/.test(file.type)){
+      const png=await encode('image/png');
+      if(!png)throw new Error('压缩失败');
+      return png;
+    }
+    let blob=await encode('image/webp',0.85);
+    if(!blob||blob.type!=='image/webp')blob=await encode('image/jpeg',0.85);   // no WebP encoder here
+    if(!blob)throw new Error('压缩失败');
+    // already small and the redraw only made it bigger: keep the original — except a JPEG, whose EXIF
+    // (precise GPS included) must never go public, so a JPEG is always the redrawn one
+    if(!plan.scaled&&blob.size>=file.size&&file.type!=='image/jpeg')return file;
+    return blob;
   }
 
   /* When and where a JPEG was taken, from its EXIF: {date:'YYYY-MM-DD', lat, lon} (either may be missing), or
@@ -2018,12 +2111,12 @@
     finally{busy=false;}
   }
   async function remove(){
-    if(busy)return;busy=true;status('正在删除……');
+    if(busy)return;busy=true;status('正在移到回收站……');
     try{
       await api('/api/admin/entries/'+encodeURIComponent(sel),{method:'DELETE'});
       entries=entries.filter(e=>e.id!==sel);sel=backTo;backTo=null;draft=null;base='';
       drawList();drawForm();
-    }catch(e){status(e.message||'删除失败','err');}
+    }catch(e){status(e.message||'没移成','err');}
     finally{busy=false;}
   }
   document.addEventListener('keydown',e=>{if((e.metaKey||e.ctrlKey)&&e.key==='s'){e.preventDefault();save();}});
@@ -2039,7 +2132,7 @@
       entries=e.entries||[];settings=s.settings||{};aiKey=s.ai||{};metingSecret=!!(s.meting&&s.meting.secretSet);bookLocked=!!e.bookLocked;
       T.useSite(settings);   // the preview draws pages as the book does (the little map needs the Mapbox token)
       entries.forEach(en=>{if(en.dayLocked)dayLocks.add(en.date);});
-      drawList();drawForm();
+      drawList();drawForm();fillMissingCards();
     }catch(err){
       // not signed in, or the Worker can't do sign-in yet (e.g. GitHub app not configured): either way, the login sheet says why
       if(!$('gate').hidden)return;

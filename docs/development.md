@@ -63,14 +63,15 @@ src/meting.ts           取一首歌的全部逻辑（没有路由，测试直�
 src/qweather.ts         和风天气（没有路由，测试直接用）
 src/ua.ts               Worker 请求别的服务时用的名字
 src/compose.ts          调 Claude 把随手记写成一页
-src/mcp.ts              MCP 服务：POST /api/mcp（Bearer 令牌，8 个工具，含 upload_photo 带图发布）、后台生成/吊销令牌
+src/mcp.ts              MCP 服务：POST /api/mcp（Bearer 令牌，10 个工具，含 upload_photo 带图发布、回收站恢复、导出备份）、后台生成/吊销令牌
+src/data.ts             导出备份（不带秘密）和回收站：软删、恢复、彻底删（后台与 MCP 共用）
 src-build/              页面源文件和生成脚本
   design/               示例页、封面、扉页、封底的设计稿
   book3d/               立体的书的源码（index.js、raster.js、curl.mjs……）
   build.py              生成 index.html、admin/index.html、techo.css
 schema.sql              D1 表结构（新建数据库用，可重复执行）
 migrations/             旧数据库升级用的 SQL
-tests/                  测试（`npm test`，22 个文件）：立体的书、Meting、和风天气、天气按小时的写法、账单、文件版本号、Worker 的路由、MCP、后台布局……
+tests/                  测试（`npm test`，23 个文件）：立体的书、Meting、和风天气、天气按小时的写法、账单、文件版本号、Worker 的路由、MCP、后台布局……
 wrangler.jsonc          Worker 配置（D1 / R2 已填好 ID）
 ```
 
@@ -141,6 +142,7 @@ python3 src-build/build.py && npm run build:3d && git diff --exit-code -- public
 | `migrations/0002_locks.sql` | 口令（可以重复跑） |
 | `migrations/0003_place_weather.sql` | 地点、坐标、天气（没跑之前照常能写，只是不能填这几项） |
 | `migrations/0004_font.sql` | 每一页可以单独选字体（没跑之前照常能写，只是选不了每页的字体） |
+| `migrations/0005_trash.sql` | 回收站（Worker 第一次用到时也会自己建表，不跑也能用） |
 
 ```bash
 npx wrangler d1 execute techo-db --remote --file=migrations/0004_font.sql
@@ -175,10 +177,14 @@ npx wrangler d1 execute techo-db --remote --file=migrations/0004_font.sql
 | GET | `/api/auth/github/callback` | GitHub 登录回调，成功后下发 Cookie 并回到 `/admin/` |
 | GET | `/api/admin/me` | 当前登录的 GitHub 用户名 |
 | POST | `/api/admin/logout` | 退出 |
-| GET | `/api/admin/entries` | 所有页，含草稿和上锁情况 |
+| GET | `/api/admin/entries` | 所有页，含草稿、上锁情况和 `hasCard`（已发布、没上锁且分享卡已在 R2 里） |
 | POST | `/api/admin/entries` | 新建一页（JSON；`photos` 是 `[{key, cap}]`，最多 3 张；`stickers` 数组；`status` 默认 `published`） |
 | PUT | `/api/admin/entries/:id` | 整页覆盖更新（拿掉的照片会从 R2 删除） |
-| DELETE | `/api/admin/entries/:id` | 删除（连同照片和分享卡片） |
+| DELETE | `/api/admin/entries/:id` | 移到回收站（整页连同照片、分享卡和锁都留着，可恢复） |
+| GET | `/api/admin/export` | 导出整本手帐（JSON 下载：全部页、随手记、设置，不带秘密；照片只给 key 和路径） |
+| GET | `/api/admin/trash` | 回收站里的页（标题、日期、删除时间） |
+| POST | `/api/admin/trash/:id/restore` | 恢复一页（原 id；手帐里已有同 id 时 409） |
+| DELETE | `/api/admin/trash/:id` | 彻底删除（连同照片、分享卡和锁） |
 | PUT | `/api/admin/entries/:id/card` | 上传这一页的分享卡片（请求体是 JPEG，≤1.5MB；后台发布时自动做） |
 | PUT | `/api/admin/locks/:scope` | 设口令（`{"password": "…"}`，至少 4 个字符）；`{"password": null}` 去掉。`scope`：`book`、`d-YYYY-MM-DD` 或页的 id |
 | GET | `/api/admin/settings` | 全部手帐设置（含 AI 三项）和是否配置了 AI 的 key |
@@ -201,6 +207,6 @@ npx wrangler d1 execute techo-db --remote --file=migrations/0004_font.sql
 | POST | `/api/admin/cover` | 把一张远程封面存进 R2（`{"url": "https://…"}`，≤10MB 的图片），返回 `{"key": "p/….jpg"}` |
 | GET | `/api/admin/meting?id=&api=` | 「试一下」：用还没保存的 Meting 地址（和请求头 `x-meting-token` 里的 token）取一首歌 |
 | GET | `/api/admin/weather?date=&lat=&lon=` | 和风天气查那天的天气：`{"weather": "多云转小雨 15~25°"}`；没配 KEY 时 404 `{"off": true}`。「试一下」用请求头 `x-qweather-key` 和 `&host=` 带上还没保存的 KEY 和 Host |
-| POST | `/api/mcp` | MCP 服务（Streamable HTTP，无状态，JSON-RPC 2.0）：`Authorization: Bearer <令牌>` 鉴权，工具 `list_entries` / `get_entry` / `upload_photo` / `create_entry` / `update_entry` / `publish_entry` / `unpublish_entry` / `delete_entry`，见[使用说明 · MCP](guide.md#mcp让-ai-发文章) |
+| POST | `/api/mcp` | MCP 服务（Streamable HTTP，无状态，JSON-RPC 2.0）：`Authorization: Bearer <令牌>` 鉴权，工具 `list_entries` / `get_entry` / `upload_photo` / `create_entry` / `update_entry` / `publish_entry` / `unpublish_entry` / `delete_entry`（移到回收站）/ `restore_entry` / `export_entries`，见[使用说明 · MCP](guide.md#mcp让-ai-发文章) |
 | GET / POST / DELETE | `/api/admin/mcp/token` | MCP 令牌：看状态（`{tokenSet, source, tail}`）/ 生成新令牌（全文只返回这一次，旧的立即失效）/ 吊销 |
 | POST | `/api/admin/netease` | 认出一首网易云的歌（`{"q": "链接、App 分享的文字或 ID"}`，`163cn.tv` 短链接跟着跳转去认），返回 `{"id": "186016"}` |

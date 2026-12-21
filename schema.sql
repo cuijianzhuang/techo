@@ -36,3 +36,13 @@ INSERT OR IGNORE INTO settings (key, value) VALUES ('email','hello@example.com')
 -- passwords, by scope: 'book' (the whole book), 'd-YYYY-MM-DD' (every page of that day) or an entry id
 -- (that page alone); only PBKDF2 hashes are kept
 CREATE TABLE IF NOT EXISTS locks (scope TEXT PRIMARY KEY, hash TEXT NOT NULL, updated_at INTEGER NOT NULL);
+-- pages deleted from the book, kept whole (the entries row as JSON) until restored or emptied for good;
+-- their photos, share card and lock stay where they are while they wait (src/data.ts)
+CREATE TABLE IF NOT EXISTS trash (
+  id         TEXT PRIMARY KEY,   -- this trashing's own id (a page can be trashed, restored, trashed again)
+  entry_id   TEXT NOT NULL,      -- the page's id, kept so a restore brings back the same page and link
+  title      TEXT NOT NULL DEFAULT '',
+  date       TEXT NOT NULL DEFAULT '',
+  payload    TEXT NOT NULL,      -- the whole entries row, as JSON
+  deleted_at INTEGER NOT NULL
+);

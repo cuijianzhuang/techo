@@ -56,6 +56,12 @@ h1{margin:18px 0 0;color:var(--desk-strong);font:400 46px/1 var(--title);letter-
 .kp-where a span{font-variant-numeric:tabular-nums;color:var(--ink-soft);white-space:nowrap}
 .kp-where a i{margin-left:auto;font-style:normal;color:var(--olive)}
 @media (max-width:520px){h1{font-size:40px}}
+/* a phone: the top links were 21px tall, the tabs 25px — give fingers room */
+@media (max-width:640px){
+  .kp-back{padding:10px 4px;margin-right:8px}
+  .kp-tabs button{padding:10px 14px}
+  .kp-x{width:40px;height:40px}
+}
 @media (prefers-reduced-motion:reduce){.kp-pop{animation:none}}
 
 /* ================= 书架 ================= */
