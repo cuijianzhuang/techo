@@ -2,7 +2,7 @@
    photos locked at either address, and the by-hand move of the old ones into the folders (src/photos.ts). */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { fakeR2, loadApp, loadTs, sqliteD1 } from './helpers.mjs';
+import { fakeR2, loadApp, loadTs, slice, sqliteD1 } from './helpers.mjs';
 
 const app = await loadApp();
 const { PHOTO_KEY, photoDay, photoKeyFor, photoId } = await loadTs('src/entries.ts');
@@ -215,4 +215,21 @@ test('a locked page\'s photo stays locked all through the move', async () => {
   assert.deepEqual([await at(OLD3), await at(NEW3)], [404, 404]);    // (both addresses, before the old goes)
   await migrate(w, 'cleanup', 25);
   assert.deepEqual([await at(OLD3), await at(NEW3)], [404, 404]);
+});
+
+// ---- shrinking before upload (the admin's shrinkPlan, taken out of admin.js as it is)
+const shrinkSrc = slice('public/assets/admin.js', 'function shrinkPlan(', '  /* photos go up redrawn');
+const { shrinkPlan, shrinkSkip } = new Function(shrinkSrc + '\nreturn { shrinkPlan, shrinkSkip };')();
+
+test('shrinkPlan: the long side is capped at 1600, the ratio kept, small photos never enlarged', () => {
+  assert.deepEqual(shrinkPlan(4000, 3000, 1600), { width: 1600, height: 1200, scaled: true });
+  assert.deepEqual(shrinkPlan(3000, 4000, 1600), { width: 1200, height: 1600, scaled: true });
+  assert.deepEqual(shrinkPlan(1600, 900, 1600), { width: 1600, height: 900, scaled: false });
+  assert.deepEqual(shrinkPlan(800, 600, 1600), { width: 800, height: 600, scaled: false });
+  assert.deepEqual(shrinkPlan(1200, 800, 600), { width: 600, height: 400, scaled: true });   // cover stickers: 600
+});
+
+test('shrinkSkip: a GIF goes up as it is (it may move), everything else is redrawn', () => {
+  assert.equal(shrinkSkip('image/gif'), true);
+  for (const t of ['image/jpeg', 'image/png', 'image/webp', 'image/heic', '']) assert.equal(shrinkSkip(t), false, t);
 });

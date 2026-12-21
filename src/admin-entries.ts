@@ -1,18 +1,42 @@
 import { Hono } from "hono";
 import { CARD_KEY, ENTRY_ID, IMAGE_TYPES, MAX_PHOTO, type EntryInput, HttpError, cleanEntry, photoCols, photoDay, photoKeyFor, photoKeys, rowToEntry, writeEntry } from "./entries";
 import { bumpVersion } from "./cache";
-import { type HonoEnv, bad } from "./env";
-import { dayScope, loadLocks } from "./locks";
+import { softDeleteEntry } from "./data";
+import { type Env, type HonoEnv, bad } from "./env";
+import { dayScope, loadLocks, lockOf } from "./locks";
 
 export const admin = new Hono<HonoEnv>();
 
+/* which pages already have a share card in R2: one list of the cards/ prefix, not a head per page.
+   A card only counts for a page that may share one (published, not locked — share.ts's rule), so a
+   locked or draft page says hasCard: false whatever file is sitting there. */
+async function cardKeys(env: Env): Promise<Set<string>> {
+  const keys = new Set<string>();
+  if (!env.PHOTOS) return keys;
+  try {
+    let cursor: string | undefined;
+    do {
+      const page = await env.PHOTOS.list({ prefix: "cards/", limit: 1000, cursor });
+      for (const o of page.objects) keys.add(o.key);
+      cursor = page.truncated ? page.cursor : undefined;
+    } while (cursor);
+  } catch { /* no bucket to ask: every page looks cardless, and the admin redraws what it can */ }
+  return keys;
+}
+
 /* drafts included */
 admin.get("/api/admin/entries", async (c) => {
-  const [{ results }, locks] = await Promise.all([
-    c.env.DB.prepare("SELECT * FROM entries ORDER BY date ASC, created_at ASC").all(), loadLocks(c.env)]);
+  const [{ results }, locks, cards] = await Promise.all([
+    c.env.DB.prepare("SELECT * FROM entries ORDER BY date ASC, created_at ASC").all(), loadLocks(c.env), cardKeys(c.env)]);
   c.header("Cache-Control", "no-store");
   return c.json({
-    entries: results.map((r) => ({ ...rowToEntry(r), locked: locks.has(String(r.id)), dayLocked: locks.has(dayScope(String(r.date))) })),
+    entries: results.map((r) => {
+      const e = rowToEntry(r);
+      return {
+        ...e, locked: locks.has(e.id), dayLocked: locks.has(dayScope(e.date)),
+        hasCard: e.status === "published" && !lockOf(locks, e) && cards.has(CARD_KEY(e.id)),
+      };
+    }),
     bookLocked: locks.has("book"),
   });
 });
@@ -67,15 +91,12 @@ admin.put("/api/admin/entries/:id/card", async (c) => {
   return c.json({ ok: true });
 });
 
+/* deleting is soft (data.ts): the page moves to the trash whole, photos, card and lock untouched,
+   and can be restored from 手帐设置 → 站点 → 数据 until it is emptied there for good */
 admin.delete("/api/admin/entries/:id", async (c) => {
-  const id = c.req.param("id");
-  const old = await c.env.DB.prepare("SELECT photo_key FROM entries WHERE id=?").bind(id).first<{ photo_key: string }>();
-  if (!old) return bad(c, 404, "这一页不存在");
-  await c.env.DB.prepare("DELETE FROM entries WHERE id=?").bind(id).run();
-  await c.env.DB.prepare("DELETE FROM locks WHERE scope=?").bind(id).run().catch(() => {});
-  await bumpVersion(c.env);
-  c.executionCtx.waitUntil(c.env.PHOTOS.delete([...(old.photo_key ? photoKeys(old.photo_key) : []), CARD_KEY(id)]));
-  return c.json({ ok: true });
+  const gone = await softDeleteEntry(c.env, c.req.param("id"));
+  if (!gone) return bad(c, 404, "这一页不存在");
+  return c.json({ ok: true, trashed: true });
 });
 
 

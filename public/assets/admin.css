@@ -266,11 +266,11 @@ body.admin.gated>.top,body.admin.gated>.wrap{visibility:hidden}
 .admin .setform{grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start}
 .admin .setform>.fhead,.admin .setform>.hintx,.admin .setform>.secnav,.admin .setform>.actbar,.admin .setform>.unsaved{grid-column:1/-1}
 .admin .setform>#set-theme,.admin .setform>#set-cover,.admin .setform>#set-paper,.admin .setform>#set-font,
-.admin .setform>#set-music,.admin .setform>#set-ai,.admin .setform>#set-mcp,.admin .setform>#set-photos{grid-column:1/-1}
+.admin .setform>#set-music,.admin .setform>#set-ai,.admin .setform>#set-mcp,.admin .setform>#set-photos,.admin .setform>#set-data{grid-column:1/-1}
 @media (max-width:1240px){
   .admin .setform{grid-template-columns:minmax(0,1fr)}
   .admin .setform>#set-theme,.admin .setform>#set-cover,.admin .setform>#set-paper,.admin .setform>#set-font,
-  .admin .setform>#set-music,.admin .setform>#set-ai,.admin .setform>#set-mcp,.admin .setform>#set-photos{grid-column:auto}
+  .admin .setform>#set-music,.admin .setform>#set-ai,.admin .setform>#set-mcp,.admin .setform>#set-photos,.admin .setform>#set-data{grid-column:auto}
 }
 /* settings: chips that go to a section */
 .admin .secnav{display:flex;gap:6px;flex-wrap:wrap;position:sticky;top:0;z-index:5;padding:8px 0;background:var(--desk)}
@@ -412,3 +412,20 @@ body.admin{height:auto}
 .admin .jot mark{background:rgba(236,214,150,.8);color:inherit;border-radius:2px;padding:0 1px}
 .admin .jused{appearance:none;border:0;background:none;padding:0;cursor:pointer;font:inherit;color:var(--olive);text-decoration:underline;text-underline-offset:2px}
 .admin .jused:hover{color:var(--ink)}
+
+/* ================= a phone: bigger fingers, no iOS zoom =================
+   Measured at 375/390 wide: nothing overflowed sideways, but the small pills, chips and
+   checkboxes were 16–27px tall, and 15px inputs make iOS Safari zoom the page on focus. */
+@media (max-width:700px){
+  .admin input,.admin textarea,.admin select{font-size:16px}   /* under 16px, iOS zooms in when a field is tapped */
+  .admin .mdbar+textarea{font-size:16px}
+  .admin .b.small{padding:9px 13px}
+  .admin .chip{padding:9px 12px}
+  .admin .secnav .chip{padding:10px 13px}
+  .admin .mdb{min-width:34px;height:34px}
+  .admin .pall input,.admin .prowi input[type=checkbox],.admin .jotsv .jot>input{width:20px;height:20px}
+  .admin .prowi{grid-template-columns:20px 48px minmax(0,1fr)}
+  .admin .jotsv .jot{grid-template-columns:20px minmax(0,1fr) auto}
+  .admin .lfilter button{padding:8px 11px}
+  .admin .mdhelp table{display:block;overflow-x:auto;max-width:100%}   /* the syntax table is wider than a phone */
+}

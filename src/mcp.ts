@@ -3,10 +3,11 @@ import { isLocal } from "./auth";
 import { bumpVersion } from "./cache";
 import { b64url, sameText } from "./crypto";
 import {
-  CARD_KEY, HttpError, LIMITS, MAX_PHOTO, STICKER_LABELS, cleanEntry, photoCols, photoDay, photoKeyFor,
-  photoKeys, rowToEntry, writeEntry, type Entry, type EntryInput,
+  HttpError, LIMITS, MAX_PHOTO, STICKER_LABELS, cleanEntry, photoCols, photoDay, photoKeyFor,
+  rowToEntry, writeEntry, type Entry, type EntryInput,
 } from "./entries";
 import { type C, type HonoEnv, MCP_TOKEN_ROW, localDay, mcpTokenStatus, currentMcpToken } from "./env";
+import { deleteObjects, exportData, restoreTrash, softDeleteEntry } from "./data";
 
 /* MCP (Model Context Protocol), so an AI client — Claude Code, Codex, any MCP client — can write the journal
    itself: list the pages, write one and publish it in one call. Streamable HTTP, stateless: one JSON-RPC 2.0
@@ -20,7 +21,7 @@ const INSTRUCTIONS = [
   "这是 techo 手帐：主人的一本网页日记，一页一天（也可以一天多页）。用 create_entry 写一页并直接发布（status 默认 published），或先存草稿（status: \"draft\"）等主人看过。",
   "写作口吻：第一人称、平实温暖，像自己记给自己看，不写工作汇报、不列清单、不写代码和路径。正文 150–250 字、2–3 段；标题 8 个字以内最好看（最多 30 字）。",
   "字段：title 标题；latin 一句英文小注；aside 页眉小字（如「周一，忙而有序」，15 字以内）；stamp 印章（一个汉字）；note 页边便签（30 字以内）；mood 小咖（mug 醒着 / sleep 睡着 / none 不出场）；stickers 插画 0–2 个；place 地点、weather 天气（不知道就留空，不要编造）；quote 页脚引文、quoteSrc 出处；date 日期 YYYY-MM-DD（不填是今天）。",
-  "写之前可以先 list_entries 看看那天是不是已经有一页，避免重复；改一页用 update_entry，只传要改的字段。",
+  "写之前可以先 list_entries 看看那天是不是已经有一页，避免重复；改一页用 update_entry，只传要改的字段。delete_entry 是把一页移到回收站（照片和锁都留着），删错了用 restore_entry 按原 id 恢复；export_entries 把全部页、随手记和设置导出成一份 JSON 备份（不带任何密钥令牌，照片只给 key 和路径）。",
   "",
   "配插画（主人让你配图、或这一页值得配图时）：先按下面的风格生成一张贴合文章主题的插画，再 upload_photo 上传（data 是图片的 base64），拿到 key 后在 create_entry 的 photos: [{key, cap}] 里带上图注（30 字以内）一键发布；给已有页补图就 update_entry 传 photos（整表替换，传空数组是去掉全部照片，不传则保留）。一页最多 3 张，通常一张就够。",
   "本站风格 DNA（每套都带，不可改）：墨色手绘线条（#2a2724，圆头、略带手抖感）+ 平涂色块；固定色板——印章红 #d9573b、青灰 #6a98a3 / 深青 #3f6f7c、奶油黄 #f2e3b0、牛皮纸 #e4d2a3、橄榄绿 #8a9a2b、粉 #f3a08a、灰 #9aa7aa；奶油纸面（#fffdf6 一带）、大面积留白、横版、无文字。这正是站内插画贴纸和红印章的画法，生成图贴进页面才不跳戏。把模板里的 {主题} 换成这一页的一句话场景（具体物件 + 动作 + 时间/天气），其余原样发送：",
@@ -88,7 +89,7 @@ const TOOLS = [
   },
   {
     name: "upload_photo",
-    description: "上传一张照片/插画到手帐的图库：先生成插画（风格口径见连接时的 instructions），把图片 base64 传上来，拿到 key 后在 create_entry / update_entry 的 photos: [{key, cap}] 里带上图注（30 字以内）一键带图发布。只支持 JPEG / PNG / WebP / GIF，最大 10MB，类型按文件头识别。",
+    description: "上传一张照片/插画到手帐的图库：先生成插画（风格口径见连接时的 instructions），把图片 base64 传上来，拿到 key 后在 create_entry / update_entry 的 photos: [{key, cap}] 里带上图注（30 字以内）一键带图发布。只支持 JPEG / PNG / WebP / GIF，最大 10MB，类型按文件头识别。推荐长边 1600px 以内的 WebP（插画几百 KB 就够）；超过 2MB 会收下但会在返回里提醒压缩。",
     inputSchema: {
       type: "object",
       properties: {
@@ -120,8 +121,18 @@ const TOOLS = [
   },
   {
     name: "delete_entry",
-    description: "删掉一页（连它的照片和分享卡一起），删了就找不回来。",
+    description: "把一页移到回收站：主页上看不到了，但整页连同照片、分享卡和锁都留着，restore_entry 能原样恢复。彻底删除只能在后台的回收站里做。",
     inputSchema: { type: "object", properties: idField, required: ["id"] },
+  },
+  {
+    name: "restore_entry",
+    description: "把回收站里的一页恢复回来（按它原来的 id，链接不变）。手帐里已经有一页是这个 id 时会报错，回收站里那份留着不动。",
+    inputSchema: { type: "object", properties: idField, required: ["id"] },
+  },
+  {
+    name: "export_entries",
+    description: "导出整本手帐做备份：一份 JSON，含全部页（草稿也在）、全部随手记和手帐设置；不带任何密钥和令牌，照片只给 key 和 /img/ 路径（文件本体在 R2 里，按 key 对照）。体积可能不小，主人让你备份时才用。",
+    inputSchema: { type: "object", properties: {} },
   },
 ];
 
@@ -195,12 +206,6 @@ function decodeBase64(data: unknown): Uint8Array | null {
     return Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
   } catch { return null; }
 }
-/** delete R2 objects after the answer (the admin's way), or here and now when there is no execution context */
-async function deletePhotos(c: C, keys: string[]) {
-  if (!keys.length || !c.env.PHOTOS) return;
-  try { c.executionCtx.waitUntil(c.env.PHOTOS.delete(keys)); }
-  catch { await c.env.PHOTOS.delete(keys).catch(() => {}); }   // no execution context (the tests): do it here
-}
 
 async function callTool(c: C, name: string, args: Args) {
   switch (name) {
@@ -232,7 +237,10 @@ async function callTool(c: C, name: string, args: Args) {
       // filed under the day of the page it is for, else today (the admin upload's way)
       const key = photoKeyFor(photoDay(typeof args.date === "string" ? args.date : undefined, c.env.TIMEZONE), kind.ext);
       await c.env.PHOTOS.put(key, bytes, { httpMetadata: { contentType: kind.type } });
-      return toolOk({ key, url: `/img/${key}`, bytes: bytes.length });
+      // the Worker doesn't transcode: a big picture is taken as it is, with a nudge to shrink the next one
+      const warning = bytes.length > 2 * 1024 * 1024
+        ? "这张图超过 2MB，已经收下了；下次建议先压到长边 1600px 以内的 WebP，翻页会快很多" : undefined;
+      return toolOk({ key, url: `/img/${key}`, bytes: bytes.length, ...(warning ? { warning } : {}) });
     }
     case "create_entry": {
       const parsed = cleanEntry(pageInput(c, args));
@@ -254,7 +262,7 @@ async function callTool(c: C, name: string, args: Args) {
       // photos taken off the page aren't used anywhere else (the admin's PUT does the same)
       if ("photos" in args) {
         const keep = new Set(parsed.value.photos.map((p) => p.key));
-        await deletePhotos(c, old.photos.map((p) => p.key).filter((k) => !keep.has(k)));
+        await deleteObjects(c, old.photos.map((p) => p.key).filter((k) => !keep.has(k)));
       }
       return toolOk(withUrl(c, rowToEntry((await readRow(c, old.id))!)));
     }
@@ -269,16 +277,18 @@ async function callTool(c: C, name: string, args: Args) {
       return toolOk({ id: e.id, date: e.date, title: e.title, status, url: pageUrl(c, e.id) });
     }
     case "delete_entry": {
-      const row = argId(args) ? await readRow(c, argId(args)) : null;
-      if (!row) return toolErr("这一页不存在");
-      const e = rowToEntry(row);
-      await c.env.DB.prepare("DELETE FROM entries WHERE id=?").bind(e.id).run();
-      await c.env.DB.prepare("DELETE FROM locks WHERE scope=?").bind(e.id).run().catch(() => {});
-      await bumpVersion(c.env);
-      // its photos and share card are used nowhere else (the admin's delete does the same)
-      await deletePhotos(c, [...photoKeys(e.photos.map((p) => p.key).join(",")), CARD_KEY(e.id)]);
-      return toolOk({ ok: true, id: e.id, title: e.title });
+      // soft (data.ts): the page, its photos, card and lock wait in the trash until restored or emptied
+      const e = argId(args) ? await softDeleteEntry(c.env, argId(args)) : null;
+      if (!e) return toolErr("这一页不存在");
+      return toolOk({ ok: true, id: e.id, title: e.title, trashed: true, note: "已移到回收站，restore_entry 可以原样恢复" });
     }
+    case "restore_entry": {
+      if (!argId(args)) return toolErr("这一页不存在");
+      const r = await restoreTrash(c.env, { entryId: argId(args) });
+      return r.ok ? toolOk(withUrl(c, r.entry)) : toolErr(r.error);
+    }
+    case "export_entries":
+      return toolOk(await exportData(c.env));
     default:
       return null;   // no such tool: a protocol error, said by the caller
   }

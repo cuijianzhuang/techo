@@ -54,6 +54,14 @@ const COVER_STYLES = ["slate", "kraft", "leather", "linen", "wine", "starry", "m
 /** settings only the admin sees: kept out of /api/settings and the page */
 const PRIVATE_SETTINGS = new Set(["aiFormat", "aiBaseUrl", "aiModel", "metingToken", "qweatherKey", "qweatherHost"]);
 export const publicSettings = (s: Record<string, string>) => Object.fromEntries(Object.entries(s).filter(([k]) => !PRIVATE_SETTINGS.has(k)));
+/** the settings as a backup file may carry them (data.ts exportData): everything but the secrets among them —
+    the Meting token and the QWeather key stay behind (the AI key and MCP token are rows of their own,
+    outside SETTING_DEFAULTS, and loadSettings never reads them). The AI's format/address/model may travel. */
+const SECRET_SETTINGS = new Set(["metingToken", "qweatherKey"]);
+export async function exportSettings(env: Env): Promise<Record<string, string>> {
+  const s = await loadSettings(env);
+  return Object.fromEntries(Object.entries(s).filter(([k]) => !SECRET_SETTINGS.has(k)));
+}
 /** max length (characters) per text setting */
 const SETTING_MAX: Record<string, number> = {
   email: 120, github: 200, githubText: 60, siteTitle: 40, siteDesc: 120, coverTitle: 16, coverSub: 40,

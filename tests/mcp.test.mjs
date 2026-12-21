@@ -67,12 +67,12 @@ test('the handshake: initialize, notifications, ping, and what is refused', asyn
   assert.equal(get.status, 405);
 });
 
-test('tools/list: all eight, with schemas an AI can fill in', async () => {
+test('tools/list: all ten, with schemas an AI can fill in', async () => {
   const env = await makeEnv();
   const { body } = await rpc(env, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
   const tools = body.result.tools;
   assert.deepEqual(tools.map((t) => t.name),
-    ['list_entries', 'get_entry', 'upload_photo', 'create_entry', 'update_entry', 'publish_entry', 'unpublish_entry', 'delete_entry']);
+    ['list_entries', 'get_entry', 'upload_photo', 'create_entry', 'update_entry', 'publish_entry', 'unpublish_entry', 'delete_entry', 'restore_entry', 'export_entries']);
   const create = tools.find((t) => t.name === 'create_entry');
   assert.deepEqual(create.inputSchema.required, ['title']);
   assert.match(create.inputSchema.properties.stickers.description, /laptop（电脑\/写代码）/);
@@ -127,10 +127,17 @@ test('update_entry merges what is given and keeps the photos; publish/unpublish/
   const back = toolJson(await call(env, 'publish_entry', { id: 'old' }));
   assert.equal(back.status, 'published');
   assert.equal(back.url, 'https://journal.example/p/old');
-  assert.deepEqual(toolJson(await call(env, 'delete_entry', { id: 'old' })), { ok: true, id: 'old', title: '改过的标题' });
+  // delete is soft: the page waits in the trash, photo and card untouched, until restored
+  const gone = toolJson(await call(env, 'delete_entry', { id: 'old' }));
+  assert.deepEqual([gone.ok, gone.id, gone.title, gone.trashed], [true, 'old', '改过的标题', true]);
   assert.equal((await call(env, 'get_entry', { id: 'old' })).isError, true);
-  assert.equal(env.PHOTOS.kept.has(PHOTO), false);              // its photo and card went with it
-  assert.equal(env.PHOTOS.kept.has('cards/old.jpg'), false);
+  assert.equal(env.PHOTOS.kept.has(PHOTO), true);
+  assert.equal(env.PHOTOS.kept.has('cards/old.jpg'), true);
+  const back2 = toolJson(await call(env, 'restore_entry', { id: 'old' }));
+  assert.equal(back2.title, '改过的标题');
+  assert.deepEqual(back2.photos, [{ key: PHOTO, cap: '一张' }]);
+  assert.equal((await call(env, 'restore_entry', { id: 'old' })).isError, true);   // nothing left in the trash
+  assert.equal((await call(env, 'delete_entry', { id: 'gone' })).isError, true);
 });
 
 /* a real 1×1 PNG, so the fixture passes the production magic-number sniffing, not just the test's word for it */
@@ -176,6 +183,35 @@ test('create_entry with a photo, and update_entry photos: kept, replaced, cleare
   assert.equal(env.PHOTOS.kept.has(up.key), false);
   const still = toolJson(await call(env, 'update_entry', { id: 'old', title: '还是没图' }));
   assert.deepEqual(still.photos, []);                         // and not giving photos keeps it that way
+});
+
+test('export_entries: the whole journal as JSON, and no secret rides along', async () => {
+  const env = await makeEnv({
+    DB: await sqliteD1({
+      entries: [row({}), row({ id: 'draft', title: '草稿', status: 'draft', date: '2026-12-02', photo_key: '', photo_cap: '' })],
+      settings: { mcpToken: TOKEN, aiApiKey: 'ai-secret', metingToken: 'meting-secret', qweatherKey: 'qw-secret', siteTitle: '我的手帐' },
+    }),
+  });
+  await env.DB.prepare("INSERT INTO jots (id, text, created_at, used_in) VALUES ('j1','记一句', 5, '')").run();
+  const r = await call(env, 'export_entries', {});
+  const text = r.content[0].text, data = JSON.parse(text);
+  assert.deepEqual(data.entries.map((e) => e.id), ['old', 'draft']);
+  assert.deepEqual(data.photos, [{ key: PHOTO, url: '/img/' + PHOTO, entryId: 'old' }]);
+  assert.equal(data.jots[0].text, '记一句');
+  assert.equal(data.settings.siteTitle, '我的手帐');
+  for (const secret of [TOKEN, 'ai-secret', 'meting-secret', 'qw-secret'])
+    assert.equal(text.includes(secret), false, secret);
+});
+
+test('upload_photo over 2MB is taken, with a warning to shrink the next one', async () => {
+  const env = await makeEnv();
+  const png = Buffer.from(PNG_B64, 'base64');
+  const big = Buffer.concat([png, Buffer.alloc(2 * 1024 * 1024)]);   // a PNG header and a lot of nothing
+  const up = toolJson(await call(env, 'upload_photo', { data: big.toString('base64') }));
+  assert.ok(up.key.endsWith('.png'));
+  assert.match(up.warning, /2MB/);
+  const small = toolJson(await call(env, 'upload_photo', { data: PNG_B64 }));
+  assert.equal(small.warning, undefined);
 });
 
 test('the admin token endpoints: login first, then generate / revoke, and the old token dies at once', async () => {
