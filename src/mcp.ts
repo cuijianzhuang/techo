@@ -3,8 +3,8 @@ import { isLocal } from "./auth";
 import { bumpVersion } from "./cache";
 import { b64url, sameText } from "./crypto";
 import {
-  CARD_KEY, HttpError, LIMITS, STICKER_LABELS, cleanEntry, photoCols, photoKeys, rowToEntry, writeEntry,
-  type Entry, type EntryInput,
+  CARD_KEY, HttpError, LIMITS, MAX_PHOTO, STICKER_LABELS, cleanEntry, photoCols, photoDay, photoKeyFor,
+  photoKeys, rowToEntry, writeEntry, type Entry, type EntryInput,
 } from "./entries";
 import { type C, type HonoEnv, MCP_TOKEN_ROW, localDay, mcpTokenStatus, currentMcpToken } from "./env";
 
@@ -21,11 +21,21 @@ const INSTRUCTIONS = [
   "写作口吻：第一人称、平实温暖，像自己记给自己看，不写工作汇报、不列清单、不写代码和路径。正文 150–250 字、2–3 段；标题 8 个字以内最好看（最多 30 字）。",
   "字段：title 标题；latin 一句英文小注；aside 页眉小字（如「周一，忙而有序」，15 字以内）；stamp 印章（一个汉字）；note 页边便签（30 字以内）；mood 小咖（mug 醒着 / sleep 睡着 / none 不出场）；stickers 插画 0–2 个；place 地点、weather 天气（不知道就留空，不要编造）；quote 页脚引文、quoteSrc 出处；date 日期 YYYY-MM-DD（不填是今天）。",
   "写之前可以先 list_entries 看看那天是不是已经有一页，避免重复；改一页用 update_entry，只传要改的字段。",
+  "",
+  "配插画（主人让你配图、或这一页值得配图时）：先按下面的风格生成一张贴合文章主题的插画，再 upload_photo 上传（data 是图片的 base64），拿到 key 后在 create_entry 的 photos: [{key, cap}] 里带上图注（30 字以内）一键发布；给已有页补图就 update_entry 传 photos（整表替换，传空数组是去掉全部照片，不传则保留）。一页最多 3 张，通常一张就够。",
+  "本站风格 DNA（每套都带，不可改）：墨色手绘线条（#2a2724，圆头、略带手抖感）+ 平涂色块；固定色板——印章红 #d9573b、青灰 #6a98a3 / 深青 #3f6f7c、奶油黄 #f2e3b0、牛皮纸 #e4d2a3、橄榄绿 #8a9a2b、粉 #f3a08a、灰 #9aa7aa；奶油纸面（#fffdf6 一带）、大面积留白、横版、无文字。这正是站内插画贴纸和红印章的画法，生成图贴进页面才不跳戏。把模板里的 {主题} 换成这一页的一句话场景（具体物件 + 动作 + 时间/天气），其余原样发送：",
+  "1. 涂鸦贴纸（默认款，一切日常，和页上的插画贴纸同一种画法）：「一幅手帐涂鸦插画，横版构图：{主题}。墨色手绘线条勾勒（线条圆润、略带手抖），平涂色块上色，只用这组颜色：印章红、青灰、奶油黄、牛皮纸色、橄榄绿、淡粉；奶油色纸面背景，大面积留白，造型圆润可爱、像手帐贴纸放大成一幅画。画面里不要出现任何文字、字母或数字。」",
+  "2. 水彩手帐（居家、夜里、情绪柔软的日子）：「一幅手帐日记插画，横版构图：{主题}。水彩手绘，细腻墨线打底，颜色只用印章红、青灰、奶油黄、牛皮纸色、橄榄绿这一组，奶油色纸面背景，大面积留白，像日本手帐杂志里的插图。画面里不要出现任何文字、字母或数字。」",
+  "3. 钢笔淡彩（出门、旅行、建筑、探店）：「一幅旅行速写，横版构图：{主题}。钢笔墨线速写，线条松动有手感，只在屋顶、遮阳棚、衣服、招牌色块上点淡彩，颜色限于印章红、青灰、奶油黄、橄榄绿，其余留奶油纸面本色，四周大留白，像旅行手帐里现场画的一页。招牌只画色块，画面里不要出现任何文字、字母或数字。」",
+  "4. 彩铅蜡笔（美食、咖啡、桌面小物、植物、猫）：「一幅彩铅手绘插画，横版构图：{主题}。彩色铅笔的排线和纸纹质感，边缘柔和，颜色限于印章红、青灰、奶油黄、牛皮纸色、橄榄绿、淡粉，奶油色纸面背景，主体居中偏下、四周大留白，像手帐里随手画的小画。画面里不要出现任何文字、字母或数字。」",
+  "5. 票根印章拼贴（车票机票、纪念日、项目上线、值得盖章的日子）：「一幅手帐拼贴插画，横版构图：{主题}。画面由牛皮纸票根、邮票齿孔边、圆角标签和一枚印章红的圆形印记拼贴而成，墨色手绘线条勾勒小物件，平涂色块，颜色限于印章红、青灰、奶油黄、牛皮纸色，奶油纸面背景，大面积留白。票根和标签上只画线条和色块，画面里不要出现任何文字、字母或数字。」",
+  "6. 夜色青灰（深夜、睡前、mood=sleep 的页）：「一幅夜色手帐插画，横版构图：{主题}。深青灰色（#3f6f7c 一带）铺满夜色背景，奶油黄的月亮和暖黄灯光是仅有的亮色，点缀一点印章红，墨色手绘线条、平涂色块，造型圆润简单，画面安静、四周留暗部空白。画面里不要出现任何文字、字母或数字。」",
+  "选风格的口径：默认 1 号涂鸦贴纸，和站内贴纸完全同源，整本最统一，2 号是它的水彩版；主题写具体场景、贴合文章主题，别写抽象概念（「发版成功」→「深夜书桌，电脑亮着，小猫在旁边睡」）；人物背影/侧影/不露正脸，小咖（牛皮纸色的猫）可常驻；生成后检查乱码文字、畸变、主体贴边、颜色跑出色板——有就重抽，别凑合贴。",
 ].join("\n");
 
 const stickerList = Object.entries(STICKER_LABELS).map(([k, v]) => `${k}（${v}）`).join("、");
 const str = (description: string, max?: number) => ({ type: "string", description, ...(max ? { maxLength: max } : {}) });
-/* the fields a page is written with, shared by create_entry and update_entry (the photos are the admin's alone) */
+/* the fields a page is written with, shared by create_entry and update_entry */
 const pageFields = {
   title: str(`标题，8 个字以内最好看（最多 ${LIMITS.title} 字）`, LIMITS.title),
   body: str("正文，第一人称、平实，150–250 字、2–3 段，支持 Markdown；段与段之间空一行", LIMITS.body),
@@ -44,6 +54,18 @@ const pageFields = {
   quote: str("页脚引文", LIMITS.quote),
   quoteSrc: str("引文出处", LIMITS.quoteSrc),
   status: { type: "string", enum: ["published", "draft"], description: "published 直接发布（默认）/ draft 先存草稿" },
+  photos: {
+    type: "array", maxItems: 3,
+    items: {
+      type: "object",
+      properties: {
+        key: str("照片的 key（upload_photo 给的）"),
+        cap: str("图注，30 字以内", LIMITS.photoCap),
+      },
+      required: ["key"],
+    },
+    description: "这一页的照片/插画，最多 3 张：先 upload_photo 拿到 key，再在这里带上。create 不传就没有图；update 不传保留旧照片，传了（含空数组）整表替换",
+  },
 };
 const idField = { id: str("这一页的 id（list_entries / create_entry 给的）") };
 
@@ -65,13 +87,25 @@ const TOOLS = [
     inputSchema: { type: "object", properties: idField, required: ["id"] },
   },
   {
+    name: "upload_photo",
+    description: "上传一张照片/插画到手帐的图库：先生成插画（风格口径见连接时的 instructions），把图片 base64 传上来，拿到 key 后在 create_entry / update_entry 的 photos: [{key, cap}] 里带上图注（30 字以内）一键带图发布。只支持 JPEG / PNG / WebP / GIF，最大 10MB，类型按文件头识别。",
+    inputSchema: {
+      type: "object",
+      properties: {
+        data: str("图片的 base64（可以带 data:image/png;base64, 这样的前缀）"),
+        date: str("这一页的日期 YYYY-MM-DD，决定照片存在哪个日期文件夹，不填是今天"),
+      },
+      required: ["data"],
+    },
+  },
+  {
     name: "create_entry",
-    description: "写一页新的：默认直接发布（status: \"published\"），也可以先存草稿（status: \"draft\"）。返回这一页的 id 和链接。",
+    description: "写一页新的：默认直接发布（status: \"published\"），也可以先存草稿（status: \"draft\"）。带图先 upload_photo，再把 key 放进 photos。返回这一页的 id 和链接。",
     inputSchema: { type: "object", properties: pageFields, required: ["title"] },
   },
   {
     name: "update_entry",
-    description: "改一页：只传要改的字段，其余保持原样（照片不动，也不能在这里改）。",
+    description: "改一页：只传要改的字段，其余保持原样。photos 不传保留旧照片，传了（含空数组）整表替换，被换掉的旧照片文件会删掉。",
     inputSchema: { type: "object", properties: { ...idField, ...pageFields }, required: ["id"] },
   },
   {
@@ -117,8 +151,10 @@ function pageInput(c: C, args: Args, old?: Entry): Record<string, unknown> {
     mood: given("mood", old?.mood ?? "mug"), stickers: given("stickers", old?.stickers ?? []),
     place: given("place", old?.place ?? ""), weather: given("weather", old?.weather ?? ""),
     quote: given("quote", old?.quote ?? ""), quoteSrc: given("quoteSrc", old?.quoteSrc ?? ""),
-    // what MCP doesn't write, kept as it is: the photos, the coordinates, the page's own font
-    photos: old?.photos ?? [], geo: old?.geo ?? "", font: old?.font ?? "",
+    // photos only when given: update without the key keeps the page's, an empty array takes them all off
+    photos: given("photos", old?.photos ?? []),
+    // what MCP doesn't write, kept as it is: the coordinates, the page's own font
+    geo: old?.geo ?? "", font: old?.font ?? "",
     status: given("status", old?.status ?? "published"),
   };
 }
@@ -138,6 +174,34 @@ async function updatePage(c: C, e: EntryInput, id: string) {
     e.stickers.join(","), e.status || "published", Date.now(), ...cols.map((k) => e[k as keyof EntryInput] as string), id), e);
 }
 
+/* an uploaded picture, known by its first bytes — the client's word for what it is (a data: prefix, a
+   content type) is never trusted, only the magic is */
+const IMAGE_MAGIC: { ext: string; type: string; at: [number, number[]][] }[] = [
+  { ext: "jpg", type: "image/jpeg", at: [[0, [0xff, 0xd8, 0xff]]] },
+  { ext: "png", type: "image/png", at: [[0, [0x89, 0x50, 0x4e, 0x47]]] },
+  { ext: "webp", type: "image/webp", at: [[0, [0x52, 0x49, 0x46, 0x46]], [8, [0x57, 0x45, 0x42, 0x50]]] },   // RIFF....WEBP
+  { ext: "gif", type: "image/gif", at: [[0, [0x47, 0x49, 0x46, 0x38]]] },                                   // GIF8
+];
+function sniffImage(bytes: Uint8Array) {
+  return IMAGE_MAGIC.find((m) => m.at.every(([off, magic]) => magic.every((b, i) => bytes[off + i] === b)));
+}
+/** base64 (with or without a data: prefix) to bytes, or null when it isn't base64 at all */
+function decodeBase64(data: unknown): Uint8Array | null {
+  if (typeof data !== "string") return null;
+  const b64 = data.replace(/^data:[^;,]*;base64,/i, "").replace(/\s+/g, "");
+  if (!b64 || b64.length % 4 === 1 || !/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) return null;
+  try {
+    const bin = atob(b64);
+    return Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
+  } catch { return null; }
+}
+/** delete R2 objects after the answer (the admin's way), or here and now when there is no execution context */
+async function deletePhotos(c: C, keys: string[]) {
+  if (!keys.length || !c.env.PHOTOS) return;
+  try { c.executionCtx.waitUntil(c.env.PHOTOS.delete(keys)); }
+  catch { await c.env.PHOTOS.delete(keys).catch(() => {}); }   // no execution context (the tests): do it here
+}
+
 async function callTool(c: C, name: string, args: Args) {
   switch (name) {
     case "list_entries": {
@@ -154,6 +218,21 @@ async function callTool(c: C, name: string, args: Args) {
     case "get_entry": {
       const row = argId(args) ? await readRow(c, argId(args)) : null;
       return row ? toolOk(withUrl(c, rowToEntry(row))) : toolErr("这一页不存在");
+    }
+    case "upload_photo": {
+      if (typeof args.data === "string" && args.data.length > Math.ceil(MAX_PHOTO / 3) * 4 + 64)
+        return toolErr("图片超过 10MB");
+      const bytes = decodeBase64(args.data);
+      if (!bytes) return toolErr("data 不是有效的 base64：把图片文件编码成 base64 再传（可以带 data:image/png;base64, 前缀）");
+      if (!bytes.length) return toolErr("空文件");
+      if (bytes.length > MAX_PHOTO) return toolErr("图片超过 10MB");
+      const kind = sniffImage(bytes);
+      if (!kind) return toolErr("只支持 JPEG / PNG / WebP / GIF 图片");
+      if (!c.env.PHOTOS) return toolErr("图库（R2）没有配置，传不了图");
+      // filed under the day of the page it is for, else today (the admin upload's way)
+      const key = photoKeyFor(photoDay(typeof args.date === "string" ? args.date : undefined, c.env.TIMEZONE), kind.ext);
+      await c.env.PHOTOS.put(key, bytes, { httpMetadata: { contentType: kind.type } });
+      return toolOk({ key, url: `/img/${key}`, bytes: bytes.length });
     }
     case "create_entry": {
       const parsed = cleanEntry(pageInput(c, args));
@@ -172,6 +251,11 @@ async function callTool(c: C, name: string, args: Args) {
       try { await updatePage(c, parsed.value, old.id); }
       catch (err) { if (err instanceof HttpError) return toolErr(err.message); throw err; }
       await bumpVersion(c.env);
+      // photos taken off the page aren't used anywhere else (the admin's PUT does the same)
+      if ("photos" in args) {
+        const keep = new Set(parsed.value.photos.map((p) => p.key));
+        await deletePhotos(c, old.photos.map((p) => p.key).filter((k) => !keep.has(k)));
+      }
       return toolOk(withUrl(c, rowToEntry((await readRow(c, old.id))!)));
     }
     case "publish_entry":
@@ -192,11 +276,7 @@ async function callTool(c: C, name: string, args: Args) {
       await c.env.DB.prepare("DELETE FROM locks WHERE scope=?").bind(e.id).run().catch(() => {});
       await bumpVersion(c.env);
       // its photos and share card are used nowhere else (the admin's delete does the same)
-      const gone = [...photoKeys(e.photos.map((p) => p.key).join(",")), CARD_KEY(e.id)];
-      if (c.env.PHOTOS) {
-        try { c.executionCtx.waitUntil(c.env.PHOTOS.delete(gone)); }
-        catch { await c.env.PHOTOS.delete(gone).catch(() => {}); }   // no execution context (the tests): do it here
-      }
+      await deletePhotos(c, [...photoKeys(e.photos.map((p) => p.key).join(",")), CARD_KEY(e.id)]);
       return toolOk({ ok: true, id: e.id, title: e.title });
     }
     default:
