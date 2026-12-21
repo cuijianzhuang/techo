@@ -119,6 +119,7 @@
 - **天气**：[和风天气](https://console.qweather.com) 的 KEY 和 API Host。注册后建一个项目、凭据选 API KEY；API Host 在控制台「设置」里，每个账号不一样（像 `abc123.re.qweatherapi.com`，留空用旧的 `devapi.qweather.com`）。两项都只在后台，Worker 带着 `X-QW-Api-Key` 去查（`/api/admin/weather`），不会出现在网页里。「试一下」查北京今天的天气。KEY 不对、额度用完、查不到的日子，编辑页会说一句和风的原因，然后用 Open-Meteo 的结果。
 - **地图**：Mapbox 的 access token，要用公开的 `pk.` 开头的那种。在 [account.mapbox.com](https://account.mapbox.com/access-tokens/) 新建一个，URL restrictions 填你的域名，别人拿去也用不了。token 会出现在网页里，这是 Mapbox 公开 token 的正常用法。配上后才有足迹地图页、页上的小地图、后台的选点地图和 Mapbox 地名；「有坐标的日记页上贴一张小地图」可以单独关掉。
 - **AI**：写草稿和补全用的接口格式、地址和模型（见[接哪个 AI](#接哪个-ai)）。
+- **MCP**：让 AI 客户端直接写手帐的令牌（见[MCP：让 AI 发文章](#mcp让-ai-发文章)）。
 
 ## 草稿与每晚自动写
 
@@ -155,6 +156,42 @@
 - OpenAI 格式：先要求 `response_format: json_object`，接口不认（400）就去掉再问。
 
 提示词里都要求只输出 JSON，读回答时也宽松（去掉代码块标记和多余的话），所以不支持结构化输出的模型也能用。
+
+## MCP：让 AI 发文章
+
+手帐自己是一个 [MCP](https://modelcontextprotocol.io) 服务（Streamable HTTP，无状态）：Claude Code、Codex 或任何 MCP 客户端接上之后，就能直接写手帐——一句话让它「把今天写成一页发出去」，它写好、配上标题小注印章插画，直接发布；也可以让它列出最近的页、改一页、把草稿发布、把一页改回草稿或删掉。
+
+**接上它**（两步）：
+
+1. 后台「手帐设置 → 接入服务 → MCP」里点「生成令牌」。令牌全文只显示这一次，马上复制走；之后后台只显示最后 4 位，忘了就重新生成（旧的立即失效）。
+2. 把那张卡片下面的客户端配置粘贴到你的 MCP 客户端里（比如 Claude Code 项目根目录的 `.mcp.json`，或 `claude mcp add`），配置长这样（令牌刚生成时，卡片里的配置已经替你填好了，可以一键复制）：
+
+```json
+{
+  "mcpServers": {
+    "techo": {
+      "type": "http",
+      "url": "https://你的域名/api/mcp",
+      "headers": { "Authorization": "Bearer techo_mcp_……" }
+    }
+  }
+}
+```
+
+接好之后 AI 能用的工具：
+
+| 工具 | 做什么 |
+|---|---|
+| `list_entries` | 列出已有的页（新的在前，只给摘要），可按草稿/已发布筛 |
+| `get_entry` | 读一页的全部字段（含正文） |
+| `create_entry` | 写一页新的，默认直接发布；`status: "draft"` 先存草稿 |
+| `update_entry` | 改一页，只传要改的字段（照片不能在这里改） |
+| `publish_entry` / `unpublish_entry` | 发布一页草稿 / 把已发布的改回草稿 |
+| `delete_entry` | 删掉一页（连照片和分享卡一起） |
+
+写的时候 AI 会先被告知手帐的口吻（第一人称、平实、正文 150–250 字、标题 8 字以内、地点天气不知道就留空不编造），字段和后台编辑页里的一样：标题、英文小注、页眉小字、印章、便签、小咖、插画（0–2 个）、地点、天气、引文。校验和后台保存走同一套，写错了（比如插画名字不对）会把原因告诉 AI，不会落库。
+
+**安全**：令牌就是钥匙——拿到它的人能读、写、删整本手帐（包括草稿）。只把它放进你自己机器上的客户端配置里，不要发到群里或提交进公开仓库。怀疑泄露了，就回后台重新生成（旧的立即失效），或者点「吊销」直接关掉 MCP。不想把令牌存在数据库里，也可以设成 Worker 密钥：`npx wrangler secret put MCP_TOKEN`（后台生成过令牌时用后台的，吊销后回到这个密钥）。
 
 ## 照片在 R2 里的位置
 

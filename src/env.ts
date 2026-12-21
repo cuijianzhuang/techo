@@ -20,6 +20,8 @@ export type Env = {
   ANTHROPIC_API_KEY?: string;
   /** secret: the token for a Meting API that asks for one, when 手帐设置 has none (`wrangler secret put METING_TOKEN`) */
   METING_TOKEN?: string;
+  /** secret: the MCP token (`wrangler secret put MCP_TOKEN`); a token generated in the admin wins over it (env.ts currentMcpToken) */
+  MCP_TOKEN?: string;
   /** IANA zone the journal's days follow, e.g. Asia/Shanghai */
   TIMEZONE: string;
   /** Workers version metadata (wrangler.jsonc): the id of this deploy, part of the edge cache's keys (cache.ts) */
@@ -64,4 +66,20 @@ export const currentAiKey = async (env: Env) => (await savedAiKey(env)) || aiKey
 export async function aiKeyStatus(env: Env): Promise<{ keySet: boolean; source: "admin" | "secret" | ""; tail: string }> {
   const saved = await savedAiKey(env), key = saved || aiKey(env);
   return { keySet: !!key, source: saved ? "admin" : key ? "secret" : "", tail: key.length > 12 ? key.slice(-4) : "" };
+}
+
+/* The MCP token (src/mcp.ts) is kept the same way: its own row in the settings table, outside SETTING_DEFAULTS,
+   so no settings answer ever carries it. It is generated in the admin (手帐设置 → 接入服务 → MCP), shown once,
+   and read only here; a generated one wins over the MCP_TOKEN Worker secret. */
+export const MCP_TOKEN_ROW = "mcpToken";
+export async function savedMcpToken(env: Env): Promise<string> {
+  const r = await env.DB.prepare("SELECT value FROM settings WHERE key=?").bind(MCP_TOKEN_ROW).first<{ value: string }>();
+  return r?.value || "";
+}
+/** the token /api/mcp asks for; "" = MCP is off until one is generated */
+export const currentMcpToken = async (env: Env) => (await savedMcpToken(env)) || env.MCP_TOKEN || "";
+/** what the admin is told about the token: whether there is one, where it's from, and its last 4 characters */
+export async function mcpTokenStatus(env: Env): Promise<{ tokenSet: boolean; source: "admin" | "secret" | ""; tail: string }> {
+  const saved = await savedMcpToken(env), token = saved || env.MCP_TOKEN || "";
+  return { tokenSet: !!token, source: saved ? "admin" : token ? "secret" : "", tail: token.length > 12 ? token.slice(-4) : "" };
 }

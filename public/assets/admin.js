@@ -42,7 +42,7 @@
     {key:'look',title:'外观',sum:'主题 · 封面 · 纸张 · 字体 · 扉页 · 封底',parts:['theme','cover','paper','font','readme','back']},
     {key:'read',title:'阅读',sum:'翻页方式 · 桌面天气 · 示例页 · 加密',parts:['mode','weatherdesk','samples','lock']},
     {key:'site',title:'站点',sum:'标题和介绍 · 联系方式',parts:['site','contact']},
-    {key:'svc',title:'接入服务',sum:'网易云音乐 · 天气 · 地图 · AI · 照片文件夹',parts:['music','weather','map','ai','photos']}];
+    {key:'svc',title:'接入服务',sum:'网易云音乐 · 天气 · 地图 · AI · MCP · 照片文件夹',parts:['music','weather','map','ai','mcp','photos']}];
   const isSet=v=>typeof v==='string'&&v.startsWith('set:');
   SET_PAGES.forEach(pg=>{
     const b=el('button','item mi');b.type='button';b.dataset.set=pg.key;
@@ -266,6 +266,7 @@
         weather:()=>['天气','编辑页「地点和天气」查天气用的。填了和风天气就用和风（和手机天气 App 的说法一样）；没填、或者和风查不到的日子，用 Open-Meteo（中国气象局的模型，免费不用 key）。',[weatherField()]],
         map:()=>['地图','Mapbox：足迹地图页（/map/）、日记页上的小地图、编辑页的选点地图和地名查询。',[mapField()]],
         ai:()=>['AI','写草稿和补全用的模型：「随手记」里的「现在就写一页」、每晚的自动草稿、编辑页的「AI 补全」。只给后台看，不会出现在主页上。',[aiField()]],
+        mcp:()=>['MCP','让 AI 客户端（Claude Code、Codex 或任何 MCP 客户端）直接写手帐：一句话让它写一页并发布，也可以列出、修改、发布、删除已有的页。凭一个令牌进门，令牌只在这里生成。',[mcpField()]],
         contact:()=>['联系方式','显示在「写信给我」那一页。',[
           field('邮箱','email','email',{ph:'you@example.com',max:120}),
           field('GitHub 地址','github','url',{ph:'https://github.com/你的用户名',hint:'要以 https:// 开头',max:200}),
@@ -1041,6 +1042,69 @@
       finally{t.disabled=false;}
     };
     w.append(pick,row,pickWrap,key,acts);
+    return w;
+  }
+  /* 手帐设置 → 接入服务 → MCP: the token an AI client writes the journal with. Generated here and shown in full
+     once (kept only in this page's memory, never stored in the browser); after that the admin is told only
+     whether there is one and its last 4 characters, as with the AI key. The client config below carries the
+     fresh token while it's on screen, a placeholder otherwise. */
+  let mcpFreshToken='';
+  function mcpField(){
+    const w=el('div');w.style.cssText='display:grid;gap:10px';
+    const now=el('div','hintx','正在看令牌……');
+    const fresh=el('div');fresh.style.cssText='display:grid;gap:6px';
+    const acts=el('div','photo-actions'),gen=el('button','b small','生成令牌'),rev=el('button','b small warn','吊销'),out=el('span','hintx');
+    gen.type=rev.type='button';rev.hidden=true;acts.append(gen,rev,out);
+    const cfgLabel=el('label'),cfg=el('textarea');cfg.readOnly=true;cfg.rows=11;cfg.spellcheck=false;
+    cfg.style.cssText='min-height:0;font:400 13px/1.6 ui-monospace,"SF Mono",Menlo,Consolas,monospace';
+    cfgLabel.append('客户端配置（粘贴到 MCP 客户端的配置里，比如 Claude Code 的 .mcp.json）',cfg);
+    const cpActs=el('div','photo-actions'),cp=el('button','b small','复制配置'),cpOut=el('span','hintx');
+    cp.type='button';cpActs.append(cp,cpOut);
+    let st={};
+    const config=()=>JSON.stringify({mcpServers:{techo:{type:'http',url:location.origin+'/api/mcp',
+      headers:{Authorization:'Bearer '+(mcpFreshToken||'在这里填令牌')}}}},null,2);
+    const say=()=>{
+      const tail=st.tail?'（…'+st.tail+'）':'';
+      now.textContent=st.source==='admin'?'✓ 已生成令牌'+tail+'：AI 客户端凭它写手帐。全文只在生成时显示一次，忘了就重新生成（旧的立即失效）。'
+        :st.source==='secret'?'✓ 正在用 Worker 密钥 MCP_TOKEN'+tail+'；在这里生成一个会优先用它。'
+        :'✗ 还没有令牌：点「生成令牌」，把下面配置里的占位符换成它，AI 客户端就能一键发文章了。';
+      now.style.color=st.tokenSet?'var(--olive)':'var(--red)';
+      gen.textContent=st.source==='admin'?'重新生成令牌':'生成令牌';
+      rev.hidden=st.source!=='admin';
+      fresh.textContent='';
+      if(mcpFreshToken){
+        const l=el('label'),inp=el('input');inp.readOnly=true;inp.value=mcpFreshToken;inp.spellcheck=false;
+        inp.style.cssText='font:400 13px/1.6 ui-monospace,"SF Mono",Menlo,Consolas,monospace';
+        inp.onclick=()=>inp.select();
+        l.append('新令牌（只显示这一次，现在就复制走；旧令牌已经失效）',inp);
+        fresh.appendChild(l);
+      }
+      cfg.value=config();
+    };
+    const busy=on=>{gen.disabled=rev.disabled=on;};
+    gen.onclick=async()=>{
+      if(st.source==='admin'&&!confirm('重新生成？旧令牌立即失效，用它的 AI 客户端要换上新令牌才能再写。'))return;
+      busy(true);out.textContent='';out.style.color='';
+      try{const r=await sendJson('POST','/api/admin/mcp/token',{});mcpFreshToken=r.token||'';st=r;say();out.textContent='✓ 已生成';out.style.color='var(--olive)';}
+      catch(e){out.textContent='✗ '+(e.message||'没生成上');out.style.color='var(--red)';}
+      finally{busy(false);}
+    };
+    rev.onclick=async()=>{
+      if(!confirm('吊销这个令牌？用它的 AI 客户端马上就写不了了。'))return;
+      busy(true);out.textContent='';out.style.color='';
+      try{st=await sendJson('DELETE','/api/admin/mcp/token',null);mcpFreshToken='';say();out.textContent='已吊销';out.style.color='var(--olive)';}
+      catch(e){out.textContent='✗ '+(e.message||'没吊销上');out.style.color='var(--red)';}
+      finally{busy(false);}
+    };
+    cp.onclick=()=>{
+      const done=()=>{cpOut.textContent='✓ 已复制';cpOut.style.color='var(--olive)';setTimeout(()=>{cpOut.textContent='';},2000);};
+      if(navigator.clipboard&&navigator.clipboard.writeText)navigator.clipboard.writeText(cfg.value).then(done,()=>{cfg.select();});
+      else{cfg.select();document.execCommand&&document.execCommand('copy');done();}
+    };
+    // the token's state is its own answer (not part of the settings), asked for when the card is drawn
+    api('/api/admin/mcp/token').then(r=>{st=r||{};say();}).catch(()=>{now.textContent='✗ 没取到令牌状态，刷新一下再看';now.style.color='var(--red)';});
+    say();
+    w.append(now,fresh,acts,cfgLabel,cpActs);
     return w;
   }
   /* 手帐设置 → 接入服务 → 网易云音乐: the journal's own Meting API (the public ones have all stopped answering), a token for it if it wants one, and a song to try it on */
