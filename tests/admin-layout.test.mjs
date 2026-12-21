@@ -15,7 +15,7 @@ test('the settings form is marked, and the mark frees it from the preview column
 });
 
 test('the wide cards span both columns, and narrow screens go back to one', () => {
-  for (const id of ['theme', 'cover', 'paper', 'font', 'music', 'ai', 'photos'])
+  for (const id of ['theme', 'cover', 'paper', 'font', 'music', 'ai', 'mcp', 'photos'])
     assert.match(css, new RegExp(`#set-${id}[^}]*grid-column:1/-1|#set-${id},`), id);
   assert.match(css, /@media \(max-width:1240px\)\{\s*\.admin \.setform\{grid-template-columns:minmax\(0,1fr\)\}/);
 });

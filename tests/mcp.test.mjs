@@ -1,0 +1,150 @@
+/* /api/mcp: an AI client's door into the journal — the Bearer token (generated in the admin, or a Worker
+   secret), the JSON-RPC handshake, and the tools that write a page and publish it in one call. The admin's
+   token endpoints are here too: generating retires the old token at once, deleting revokes it. */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { fakeR2, installHtmlRewriter, loadApp, sqliteD1 } from './helpers.mjs';
+
+installHtmlRewriter();
+const app = await loadApp();
+const TOKEN = 'techo_mcp_test';
+const PHOTO = 'p/2026/12/01/00000000-0000-0000-0000-000000000000.jpg';
+const row = (o) => ({ id: 'old', date: '2026-12-01', title: '旧的一页', latin: '', stamp: '记', aside: '月初', body: '旧正文',
+  note: '', mood: 'mug', quote: '', quote_src: '', photo_key: PHOTO, photo_cap: '一张', stickers: 'cat',
+  status: 'published', place: '', geo: '', weather: '', created_at: 1, updated_at: 2, ...o });
+
+const makeEnv = async (over = {}) => ({
+  DB: await sqliteD1({ entries: [row({})], settings: { mcpToken: TOKEN } }),
+  PHOTOS: fakeR2({ [PHOTO]: { bytes: 'x' }, 'cards/old.jpg': { bytes: 'x' } }),
+  TIMEZONE: 'Asia/Shanghai', GITHUB_CLIENT_ID: 'i', ADMIN_GITHUB_LOGIN: 'me', GITHUB_CLIENT_SECRET: 's',
+  ...over,
+});
+const rpc = async (env, body, { token = TOKEN, origin = 'https://journal.example' } = {}) => {
+  const r = await app.fetch(new Request(origin + '/api/mcp', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...(token ? { authorization: 'Bearer ' + token } : {}) },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  }), env);
+  return { status: r.status, body: await r.json().catch(() => null) };
+};
+const call = async (env, name, args = {}, opts) => {
+  const { status, body } = await rpc(env, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, opts);
+  assert.equal(status, 200, name);
+  return body.result;
+};
+const toolJson = (result) => JSON.parse(result.content[0].text);
+
+test('no token configured, none given, or the wrong one: 401, and it says where to generate one', async () => {
+  const bare = await makeEnv({ DB: await sqliteD1({}) });
+  for (const [env, token] of [[bare, TOKEN], [await makeEnv(), null], [await makeEnv(), 'techo_mcp_wrong']]) {
+    const { status, body } = await rpc(env, { jsonrpc: '2.0', id: 1, method: 'tools/list' }, { token });
+    assert.equal(status, 401);
+    assert.match(body.error.message, /手帐设置 → 接入服务 → MCP/);
+  }
+  // a Worker secret works when the admin has generated none
+  const secret = await makeEnv({ DB: await sqliteD1({}), MCP_TOKEN: 'from-secret' });
+  assert.equal((await rpc(secret, { jsonrpc: '2.0', id: 1, method: 'ping' }, { token: 'from-secret' })).status, 200);
+});
+
+test('the handshake: initialize, notifications, ping, and what is refused', async () => {
+  const env = await makeEnv();
+  const init = await rpc(env, { jsonrpc: '2.0', id: 0, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'x', version: '1' } } });
+  assert.equal(init.body.result.protocolVersion, '2025-06-18');
+  assert.deepEqual(init.body.result.capabilities, { tools: {} });
+  assert.equal(init.body.result.serverInfo.name, 'techo');
+  assert.match(init.body.result.instructions, /第一人称/);
+  const noVersion = await rpc(env, { jsonrpc: '2.0', id: 0, method: 'initialize', params: {} });
+  assert.equal(noVersion.body.result.protocolVersion, '2025-03-26');
+  assert.equal((await rpc(env, { jsonrpc: '2.0', method: 'notifications/initialized' })).status, 202);
+  assert.deepEqual((await rpc(env, { jsonrpc: '2.0', id: 2, method: 'ping' })).body.result, {});
+  assert.equal((await rpc(env, { jsonrpc: '2.0', id: 3, method: 'resources/list' })).body.error.code, -32601);
+  assert.equal((await rpc(env, 'not json')).body.error.code, -32700);
+  assert.equal((await rpc(env, [{ jsonrpc: '2.0', id: 1, method: 'ping' }])).body.error.code, -32600);
+  const get = await app.fetch(new Request('https://journal.example/api/mcp'), env);
+  assert.equal(get.status, 405);
+});
+
+test('tools/list: all seven, with schemas an AI can fill in', async () => {
+  const env = await makeEnv();
+  const { body } = await rpc(env, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
+  const tools = body.result.tools;
+  assert.deepEqual(tools.map((t) => t.name),
+    ['list_entries', 'get_entry', 'create_entry', 'update_entry', 'publish_entry', 'unpublish_entry', 'delete_entry']);
+  const create = tools.find((t) => t.name === 'create_entry');
+  assert.deepEqual(create.inputSchema.required, ['title']);
+  assert.match(create.inputSchema.properties.stickers.description, /laptop（电脑\/写代码）/);
+  assert.deepEqual(create.inputSchema.properties.status.enum, ['published', 'draft']);
+  const unknown = await rpc(env, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'nope', arguments: {} } });
+  assert.equal(unknown.body.error.code, -32602);
+});
+
+test('create_entry publishes by default, and list/get read it back', async () => {
+  const env = await makeEnv();
+  const made = toolJson(await call(env, 'create_entry', {
+    title: 'MCP 写的一页', body: '今天让 AI 替我写。\n\n一句话就发出来了。', date: '2026-12-21',
+    latin: 'written by ai', aside: '周一', stamp: '新', note: '一键发布。', mood: 'sleep', stickers: ['laptop', 'star'],
+  }));
+  assert.equal(made.status, 'published');
+  assert.equal(made.date, '2026-12-21');
+  assert.equal(made.url, 'https://journal.example/p/' + made.id);
+  const list = toolJson(await call(env, 'list_entries', {}));
+  assert.deepEqual(list.map((e) => e.title), ['MCP 写的一页', '旧的一页']);   // newest first
+  assert.equal(list[0].body, undefined);                                       // summaries, no body
+  const got = toolJson(await call(env, 'get_entry', { id: made.id }));
+  assert.equal(got.body, '今天让 AI 替我写。\n\n一句话就发出来了。');
+  assert.deepEqual(got.stickers, ['laptop', 'star']);
+  assert.equal(got.url, made.url);
+  // no date given: today, in the journal's zone
+  const today = toolJson(await call(env, 'create_entry', { title: '今天', body: 'x' }));
+  assert.match(today.date, /^\d{4}-\d{2}-\d{2}$/);
+});
+
+test('create_entry as a draft, and what cleanEntry refuses is a tool error, not a page', async () => {
+  const env = await makeEnv();
+  const draft = toolJson(await call(env, 'create_entry', { title: '先存草稿', body: 'x', status: 'draft' }));
+  assert.equal(draft.status, 'draft');
+  assert.deepEqual(toolJson(await call(env, 'list_entries', { status: 'draft' })).map((e) => e.id), [draft.id]);
+  for (const args of [{ title: 'x', stickers: ['nope'] }, { title: '题'.repeat(31) }, { body: '没有标题' }, { title: 'x', mood: 'happy' }]) {
+    const r = await call(env, 'create_entry', args);
+    assert.equal(r.isError, true, JSON.stringify(args));
+  }
+  assert.equal(toolJson(await call(env, 'list_entries', { limit: 100 })).length, 2);   // nothing extra was written
+});
+
+test('update_entry merges what is given and keeps the photos; publish/unpublish/delete', async () => {
+  const env = await makeEnv();
+  const edited = toolJson(await call(env, 'update_entry', { id: 'old', title: '改过的标题' }));
+  assert.equal(edited.title, '改过的标题');
+  assert.equal(edited.body, '旧正文');                          // untouched fields stay
+  assert.deepEqual(edited.photos, [{ key: PHOTO, cap: '一张' }]);   // and so do the photos
+  assert.equal((await call(env, 'update_entry', { id: 'gone', title: 'x' })).isError, true);
+  assert.equal(toolJson(await call(env, 'unpublish_entry', { id: 'old' })).status, 'draft');
+  const back = toolJson(await call(env, 'publish_entry', { id: 'old' }));
+  assert.equal(back.status, 'published');
+  assert.equal(back.url, 'https://journal.example/p/old');
+  assert.deepEqual(toolJson(await call(env, 'delete_entry', { id: 'old' })), { ok: true, id: 'old', title: '改过的标题' });
+  assert.equal((await call(env, 'get_entry', { id: 'old' })).isError, true);
+  assert.equal(env.PHOTOS.kept.has(PHOTO), false);              // its photo and card went with it
+  assert.equal(env.PHOTOS.kept.has('cards/old.jpg'), false);
+});
+
+test('the admin token endpoints: login first, then generate / revoke, and the old token dies at once', async () => {
+  const env = await makeEnv({ DEV_BYPASS_AUTH: '1' });
+  const admin = (method, origin = 'http://localhost:8787') =>
+    app.fetch(new Request(origin + '/api/admin/mcp/token', { method }), env);
+  // away from localhost the bypass does nothing: the login gate answers
+  assert.equal((await admin('GET', 'https://journal.example')).status, 401);
+  const before = await (await admin('GET')).json();
+  assert.deepEqual([before.tokenSet, before.source], [true, 'admin']);
+  assert.equal(before.tail, TOKEN.slice(-4));
+  const made = await (await admin('POST')).json();
+  assert.match(made.token, /^techo_mcp_[\w-]{40,}$/);
+  assert.equal((await rpc(env, { jsonrpc: '2.0', id: 1, method: 'ping' }, { token: TOKEN })).status, 401);        // old: dead
+  assert.equal((await rpc(env, { jsonrpc: '2.0', id: 1, method: 'ping' }, { token: made.token })).status, 200);   // new: in
+  const status = await (await admin('GET')).json();
+  assert.equal(status.tail, made.token.slice(-4));
+  assert.equal(JSON.stringify(status).includes(made.token), false);   // the full token is shown once, never again
+  const revoked = await (await admin('DELETE')).json();
+  assert.deepEqual([revoked.tokenSet, revoked.source], [false, '']);
+  assert.equal((await rpc(env, { jsonrpc: '2.0', id: 1, method: 'ping' }, { token: made.token })).status, 401);
+});
