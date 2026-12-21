@@ -53,6 +53,9 @@ test('the handshake: initialize, notifications, ping, and what is refused', asyn
   assert.deepEqual(init.body.result.capabilities, { tools: {} });
   assert.equal(init.body.result.serverInfo.name, 'techo');
   assert.match(init.body.result.instructions, /第一人称/);
+  assert.match(init.body.result.instructions, /涂鸦贴纸/);        // the illustration styles ride along
+  assert.match(init.body.result.instructions, /印章红/);
+  assert.match(init.body.result.instructions, /upload_photo/);
   const noVersion = await rpc(env, { jsonrpc: '2.0', id: 0, method: 'initialize', params: {} });
   assert.equal(noVersion.body.result.protocolVersion, '2025-03-26');
   assert.equal((await rpc(env, { jsonrpc: '2.0', method: 'notifications/initialized' })).status, 202);
@@ -64,16 +67,18 @@ test('the handshake: initialize, notifications, ping, and what is refused', asyn
   assert.equal(get.status, 405);
 });
 
-test('tools/list: all seven, with schemas an AI can fill in', async () => {
+test('tools/list: all eight, with schemas an AI can fill in', async () => {
   const env = await makeEnv();
   const { body } = await rpc(env, { jsonrpc: '2.0', id: 1, method: 'tools/list' });
   const tools = body.result.tools;
   assert.deepEqual(tools.map((t) => t.name),
-    ['list_entries', 'get_entry', 'create_entry', 'update_entry', 'publish_entry', 'unpublish_entry', 'delete_entry']);
+    ['list_entries', 'get_entry', 'upload_photo', 'create_entry', 'update_entry', 'publish_entry', 'unpublish_entry', 'delete_entry']);
   const create = tools.find((t) => t.name === 'create_entry');
   assert.deepEqual(create.inputSchema.required, ['title']);
   assert.match(create.inputSchema.properties.stickers.description, /laptop（电脑\/写代码）/);
   assert.deepEqual(create.inputSchema.properties.status.enum, ['published', 'draft']);
+  assert.equal(create.inputSchema.properties.photos.maxItems, 3);
+  assert.deepEqual(tools.find((t) => t.name === 'upload_photo').inputSchema.required, ['data']);
   const unknown = await rpc(env, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'nope', arguments: {} } });
   assert.equal(unknown.body.error.code, -32602);
 });
@@ -126,6 +131,51 @@ test('update_entry merges what is given and keeps the photos; publish/unpublish/
   assert.equal((await call(env, 'get_entry', { id: 'old' })).isError, true);
   assert.equal(env.PHOTOS.kept.has(PHOTO), false);              // its photo and card went with it
   assert.equal(env.PHOTOS.kept.has('cards/old.jpg'), false);
+});
+
+/* a real 1×1 PNG, so the fixture passes the production magic-number sniffing, not just the test's word for it */
+const PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8Xw8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+const PHOTO_KEY_RE = /^p\/\d{4}\/\d{2}\/\d{2}\/[0-9a-f-]{36}\.(jpg|png|webp|gif)$/;
+
+test('upload_photo: base64 in, a key out; the magic decides the type, junk is a tool error', async () => {
+  const env = await makeEnv();
+  const up = toolJson(await call(env, 'upload_photo', { data: PNG_B64, date: '2026-12-21' }));
+  assert.match(up.key, /^p\/2026\/12\/21\/[0-9a-f-]{36}\.png$/);
+  assert.equal(up.url, '/img/' + up.key);
+  assert.equal(up.bytes, Buffer.from(PNG_B64, 'base64').length);
+  assert.equal(env.PHOTOS.kept.get(up.key).type, 'image/png');
+  // a data: prefix is fine, and its claimed type is ignored (this one lies: jpeg, the bytes are png)
+  const prefixed = toolJson(await call(env, 'upload_photo', { data: 'data:image/jpeg;base64,' + PNG_B64 }));
+  assert.match(prefixed.key, PHOTO_KEY_RE);
+  assert.ok(prefixed.key.endsWith('.png'));
+  for (const data of ['!!!not-base64!!!', '', Buffer.from('hello, not a picture').toString('base64'), 42]) {
+    assert.equal((await call(env, 'upload_photo', { data })).isError, true, JSON.stringify(data).slice(0, 40));
+  }
+  // over 10MB: refused before it is even decoded
+  const big = await call(env, 'upload_photo', { data: 'A'.repeat(Math.ceil(10 * 1024 * 1024 / 3) * 4 + 100) });
+  assert.equal(big.isError, true);
+  assert.match(big.content[0].text, /10MB/);
+});
+
+test('create_entry with a photo, and update_entry photos: kept, replaced, cleared', async () => {
+  const env = await makeEnv();
+  const up = toolJson(await call(env, 'upload_photo', { data: PNG_B64, date: '2026-12-21' }));
+  const made = toolJson(await call(env, 'create_entry', {
+    title: '带图的一页', body: '配了插画。', date: '2026-12-21', photos: [{ key: up.key, cap: '深夜书桌' }],
+  }));
+  assert.equal(made.status, 'published');
+  assert.deepEqual(toolJson(await call(env, 'get_entry', { id: made.id })).photos, [{ key: up.key, cap: '深夜书桌' }]);
+  // a key that isn't a photo key is refused by cleanEntry, and nothing is written
+  assert.equal((await call(env, 'create_entry', { title: 'x', photos: [{ key: 'nope.png', cap: '' }] })).isError, true);
+  // update without photos keeps the old page's photo (also covered above); giving photos replaces the table
+  const swapped = toolJson(await call(env, 'update_entry', { id: 'old', photos: [{ key: up.key, cap: '换一张' }] }));
+  assert.deepEqual(swapped.photos, [{ key: up.key, cap: '换一张' }]);
+  assert.equal(env.PHOTOS.kept.has(PHOTO), false);            // the replaced file is deleted
+  const cleared = toolJson(await call(env, 'update_entry', { id: 'old', photos: [] }));
+  assert.deepEqual(cleared.photos, []);                       // an empty array takes them all off
+  assert.equal(env.PHOTOS.kept.has(up.key), false);
+  const still = toolJson(await call(env, 'update_entry', { id: 'old', title: '还是没图' }));
+  assert.deepEqual(still.photos, []);                         // and not giving photos keeps it that way
 });
 
 test('the admin token endpoints: login first, then generate / revoke, and the old token dies at once', async () => {
