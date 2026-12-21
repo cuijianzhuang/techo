@@ -1,6 +1,18 @@
 # 开发文档
 
+[← 返回 README](../README.md) · [使用说明](guide.md) · [部署](deploy.md) · **开发文档**
+
 > 项目结构、本地开发、怎么改页面、缓存、数据库、安全和接口。部署见 [部署](deploy.md)，用法见 [使用说明](guide.md)。
+
+## 目录
+
+- [项目结构](#项目结构)
+- [本地开发](#本地开发)
+- [改页面](#改页面)
+- [缓存](#缓存)
+- [数据库](#数据库)
+- [安全说明](#安全说明)
+- [API](#api)
 
 ## 项目结构
 
@@ -10,6 +22,7 @@ public/                 静态文件（部署的就是这个目录）
   admin/index.html      后台（生成）
   timeline/index.html   卡片样式的时间线页
   map/index.html        足迹地图页
+  shelf/ tickets/ bills/ year/   书架、票夹、账本、年度回顾页
   og.png                分享时的默认图
   404.html              撕下来的一页
   assets/
@@ -19,13 +32,14 @@ public/                 静态文件（部署的就是这个目录）
     book3d.js           立体的书（生成，源码在 src-build/book3d/）
     timeline.js         /timeline/ 的脚本
     map.js              /map/ 的脚本
+    shelf.js / tickets.js / bills.js / year.js / keep.js   书架、票夹、账本、年度回顾、收藏的脚本
     card.js             分享卡片（生成，源码在 src-build/card.js，后台用）
     paper.css           纸色和夜间书页（生成，源码在 src-build/paper.css）
     admin.js / admin.css 后台
     techo.css           样式（生成）
   vendor/               StPageFlip
 src/index.ts            Worker 入口：把下面各部分的路由接起来（先是读者能访问的，再是 /api/admin/* 的登录关卡，再是后台的），每晚的定时任务
-src/env.ts              环境类型、bad()、localDay()、aiKey()
+src/env.ts              环境类型、bad()、localDay()、AI key 和 MCP 令牌的私密行（aiKey()、currentMcpToken()）
 src/entries.ts          日记页的字段、校验、读写、照片和卡片在 R2 里的键（`selectEntries`：各种视图和分段直接在 SQL 里挑，只读要的列、要的行，分段走日期索引）
 src/settings.ts         设置（哪些只有后台看得到）、/api/settings、后台读写设置
 src/ai.ts               AI：用哪个模型、测试连接、一键补全
@@ -49,13 +63,14 @@ src/meting.ts           取一首歌的全部逻辑（没有路由，测试直�
 src/qweather.ts         和风天气（没有路由，测试直接用）
 src/ua.ts               Worker 请求别的服务时用的名字
 src/compose.ts          调 Claude 把随手记写成一页
+src/mcp.ts              MCP 服务：POST /api/mcp（Bearer 令牌，8 个工具，含 upload_photo 带图发布）、后台生成/吊销令牌
 src-build/              页面源文件和生成脚本
   design/               示例页、封面、扉页、封底的设计稿
   book3d/               立体的书的源码（index.js、raster.js、curl.mjs……）
   build.py              生成 index.html、admin/index.html、techo.css
 schema.sql              D1 表结构（新建数据库用，可重复执行）
 migrations/             旧数据库升级用的 SQL
-tests/                  测试（`npm test`）：立体的书、Meting、和风天气、天气按小时的写法、账单、文件版本号、Worker 的路由
+tests/                  测试（`npm test`，22 个文件）：立体的书、Meting、和风天气、天气按小时的写法、账单、文件版本号、Worker 的路由、MCP、后台布局……
 wrangler.jsonc          Worker 配置（D1 / R2 已填好 ID）
 ```
 
@@ -72,8 +87,8 @@ npm run dev                        # http://localhost:8787 ，后台 http://loca
 
 ```bash
 npm run typecheck
-npm test                          # tests/*.test.mjs：立体书的动作、Meting、和风天气、天气按小时的写法、账单
-python3 src-build/build.py && npm run build:3d && git status   # public/ 不应该有没提交的改动
+npm test                          # tests/*.test.mjs（22 个文件）：立体书的动作、Meting、和风天气、账单、MCP、后台布局……
+python3 src-build/build.py && npm run build:3d && git diff --exit-code -- public
 ```
 
 测试放在 `tests/`，文件名 `*.test.mjs`。Worker 里的逻辑（`src/meting.ts`、`src/qweather.ts`）用 `tests/helpers.mjs` 的 `loadTs` 直接跑，网络用 `withFetch` 换成假的；浏览器脚本里的函数（`halfDay`、`bill`）没有模块，用 `slice` 按前后标记从源文件里取出来，标记找不到时测试会直接报错，不会悄悄什么都没测。
@@ -141,6 +156,7 @@ npx wrangler d1 execute techo-db --remote --file=migrations/0004_font.sql
 - 上了锁的页，没给口令的读者只拿得到日期，照片也要口令才能读。口令只存 PBKDF2 哈希；猜口令每个 IP 每分钟最多 10 次（`wrangler.jsonc` 的 `ratelimits`）。改口令会让已经打开过的读者失效。
 - 正文按 Markdown 渲染成页面时只用文本节点，写进去的内容不会被当成 HTML；链接只允许 http/https。
 - 坐标只保留两位小数（大约 1 公里）。
+- MCP（`POST /api/mcp`）不走登录 Cookie，认 `Authorization: Bearer` 令牌：令牌在后台生成、存 `settings` 的私密行（不在设置接口里出现），也可以设 Worker 密钥 `MCP_TOKEN`，后台生成的优先；没配或不对一律 401。拿到令牌等于能读写删整本手帐（含草稿），泄露了回后台重新生成或吊销。
 - 想彻底关掉 workers.dev 地址：在 `wrangler.jsonc` 加 `"workers_dev": false`。
 
 ## API
@@ -185,4 +201,6 @@ npx wrangler d1 execute techo-db --remote --file=migrations/0004_font.sql
 | POST | `/api/admin/cover` | 把一张远程封面存进 R2（`{"url": "https://…"}`，≤10MB 的图片），返回 `{"key": "p/….jpg"}` |
 | GET | `/api/admin/meting?id=&api=` | 「试一下」：用还没保存的 Meting 地址（和请求头 `x-meting-token` 里的 token）取一首歌 |
 | GET | `/api/admin/weather?date=&lat=&lon=` | 和风天气查那天的天气：`{"weather": "多云转小雨 15~25°"}`；没配 KEY 时 404 `{"off": true}`。「试一下」用请求头 `x-qweather-key` 和 `&host=` 带上还没保存的 KEY 和 Host |
+| POST | `/api/mcp` | MCP 服务（Streamable HTTP，无状态，JSON-RPC 2.0）：`Authorization: Bearer <令牌>` 鉴权，工具 `list_entries` / `get_entry` / `upload_photo` / `create_entry` / `update_entry` / `publish_entry` / `unpublish_entry` / `delete_entry`，见[使用说明 · MCP](guide.md#mcp让-ai-发文章) |
+| GET / POST / DELETE | `/api/admin/mcp/token` | MCP 令牌：看状态（`{tokenSet, source, tail}`）/ 生成新令牌（全文只返回这一次，旧的立即失效）/ 吊销 |
 | POST | `/api/admin/netease` | 认出一首网易云的歌（`{"q": "链接、App 分享的文字或 ID"}`，`163cn.tv` 短链接跟着跳转去认），返回 `{"id": "186016"}` |

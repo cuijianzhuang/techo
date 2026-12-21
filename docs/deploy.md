@@ -1,5 +1,7 @@
 # 部署
 
+[← 返回 README](../README.md) · [使用说明](guide.md) · **部署** · [开发文档](development.md)
+
 > 这份文档讲怎么把手帐部署到 Cloudflare。功能和用法见 [使用说明](guide.md)，开发和接口见 [开发文档](development.md)。
 
 ## 换到新账号（fork）要改什么
@@ -16,7 +18,7 @@
 
 ## 1. Cloudflare 上的数据库和照片桶
 
-`wrangler.jsonc` 里已经填好了 D1 数据库 `techo-db`（APAC）和 R2 存储桶 `techo-photos` 的 ID。线上的库已经是最新的表结构（三个升级文件都跑过了）。
+`wrangler.jsonc` 里已经填好了 D1 数据库 `techo-db`（APAC）和 R2 存储桶 `techo-photos` 的 ID。线上的库已经是最新的表结构（四个升级文件都跑过了）。
 
 在别的账号从头部署时，只要手动建一次数据库，把输出的 `database_id` 填进 `wrangler.jsonc`（换掉原来的）：
 
@@ -40,7 +42,7 @@ npm run db:init:remote                     # 用 schema.sql 建表，新库不�
 - `CLOUDFLARE_API_TOKEN`：Cloudflare 控制台 → 右上角头像 → **My Profile** → **API Tokens** → **Create Token** → 模板 **Edit Cloudflare Workers**（账户选你自己的）
 - `CLOUDFLARE_ACCOUNT_ID`：Cloudflare 控制台首页右侧的 **Account ID**
 
-之后每次 push 到 `main`：装依赖 → 类型检查 → 重新生成页面，检查和 `public/` 里提交的一致 → `wrangler deploy`。合并请求只跑检查不部署。也可以在 Actions 页手动 **Run workflow**。
+之后每次 push 到 `main`：装依赖 → 类型检查 → 跑测试 → 重新生成页面，检查和 `public/` 里提交的一致 → `wrangler deploy`。合并请求只跑检查不部署。也可以在 Actions 页手动 **Run workflow**。
 
 > 不要再在 Cloudflare 里连接 Workers Builds，否则每次 push 会部署两遍。
 
@@ -70,6 +72,7 @@ Worker `techo` → **Settings** → **Domains & Routes** → **Add** → **Custo
 主页底部点「✎ 写一页」（或直接打开 `/admin/`），用 GitHub 登录，点「新写一页」。保存后刷新主页就能看到。
 
 后台首页是「今天」：今天写了没有、随手记一句、等着发布的草稿（一键发布）。编辑页按「这一页 / 正文 / 照片 / 插画和小物」分组，不常用的「页脚引文 / 地点和天气 / 上锁」收着；保存按钮一直在底部，⌘/Ctrl+S 也能保存。手机上列表和编辑分开两屏，「预览」全屏看这一页。
+
 ## 升级已经在用的数据库
 
 新数据库用 `schema.sql`（`npm run db:init:remote`，本地是 `db:init:local`），里面已经是最新结构。之前建的数据库按顺序跑还没跑过的升级文件，每个只跑一次：
